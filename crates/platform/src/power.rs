@@ -67,8 +67,9 @@ pub struct Scheme {
 
 pub fn active_scheme() -> io::Result<GUID> {
     let mut raw: *mut GUID = std::ptr::null_mut();
-    // SAFETY: `raw` is a writable pointer; on success the API stores a LocalAlloc'd GUID in it.
-    check(unsafe { PowerGetActiveScheme(None, &mut raw) })?;
+    // SAFETY: `raw` is a writable pointer; on success the API stores a LocalAlloc'd GUID in it,
+    // and on failure it stores nothing, so a retry leaks nothing.
+    check(retrying(|| unsafe { PowerGetActiveScheme(None, &mut raw) }))?;
     if raw.is_null() {
         return Err(io::Error::other("no active power scheme"));
     }
@@ -83,19 +84,21 @@ pub fn schemes() -> io::Result<Vec<Scheme>> {
     let mut found = Vec::new();
     for index in 0..MAX_SCHEMES {
         let mut guid = GUID::zeroed();
-        let mut size = size_of::<GUID>() as u32;
-        // SAFETY: `guid` is a writable GUID and `size` holds its size in bytes.
-        let result = unsafe {
-            PowerEnumerate(
-                None,
-                None,
-                None,
-                ACCESS_SCHEME,
-                index,
-                Some((&raw mut guid).cast::<u8>()),
-                &mut size,
-            )
-        };
+        let result = retrying(|| {
+            let mut size = size_of::<GUID>() as u32;
+            // SAFETY: `guid` is a writable GUID and `size` holds its size in bytes.
+            unsafe {
+                PowerEnumerate(
+                    None,
+                    None,
+                    None,
+                    ACCESS_SCHEME,
+                    index,
+                    Some((&raw mut guid).cast::<u8>()),
+                    &mut size,
+                )
+            }
+        });
         if result == ERROR_NO_MORE_ITEMS {
             break;
         }
@@ -111,17 +114,20 @@ pub fn schemes() -> io::Result<Vec<Scheme>> {
 fn friendly_name(scheme: &GUID) -> io::Result<Option<String>> {
     let mut buffer = vec![0u8; MAX_NAME_BYTES as usize];
     let mut size = MAX_NAME_BYTES;
-    // SAFETY: `buffer` has `size` writable bytes; the scheme GUID outlives the call.
-    let result = unsafe {
-        PowerReadFriendlyName(
-            None,
-            Some(scheme),
-            None,
-            None,
-            Some(buffer.as_mut_ptr()),
-            &mut size,
-        )
-    };
+    let result = retrying(|| {
+        size = MAX_NAME_BYTES;
+        // SAFETY: `buffer` has `size` writable bytes; the scheme GUID outlives the call.
+        unsafe {
+            PowerReadFriendlyName(
+                None,
+                Some(scheme),
+                None,
+                None,
+                Some(buffer.as_mut_ptr()),
+                &mut size,
+            )
+        }
+    });
     if result == ERROR_MORE_DATA {
         return Ok(None);
     }
@@ -196,12 +202,15 @@ pub fn read(scheme: &GUID, setting: Setting) -> io::Result<AcDc> {
     let (group, id) = setting.guids();
     let mut ac = 0u32;
     let mut dc = 0u32;
-    // SAFETY: the GUIDs outlive the call and `ac` is writable.
-    let ac_result =
-        unsafe { PowerReadACValueIndex(None, Some(scheme), Some(&group), Some(&id), &mut ac) };
-    // SAFETY: as above, for `dc`.
-    let dc_result = WIN32_ERROR(unsafe {
-        PowerReadDCValueIndex(None, Some(scheme), Some(&group), Some(&id), &mut dc)
+    let ac_result = retrying(|| {
+        // SAFETY: the GUIDs outlive the call and `ac` is writable.
+        unsafe { PowerReadACValueIndex(None, Some(scheme), Some(&group), Some(&id), &mut ac) }
+    });
+    let dc_result = retrying(|| {
+        // SAFETY: as above, for `dc`.
+        WIN32_ERROR(unsafe {
+            PowerReadDCValueIndex(None, Some(scheme), Some(&group), Some(&id), &mut dc)
+        })
     });
     Ok(AcDc {
         ac: present(ac_result, ac)?,
@@ -216,6 +225,24 @@ fn present(result: WIN32_ERROR, value: u32) -> io::Result<Option<u32>> {
         ERROR_SUCCESS => Ok(Some(value)),
         ERROR_FILE_NOT_FOUND => Ok(None),
         other => Err(io::Error::from_raw_os_error(other.0 as i32)),
+    }
+}
+
+/// Runs a power API call again when it fails with RPC_S_INVALID_BINDING. The power functions
+/// talk to the power service over RPC; under concurrent use a call occasionally fails with
+/// this error (seen about once in twenty test runs on the reference laptop) and succeeds when
+/// repeated.
+fn retrying(mut call: impl FnMut() -> WIN32_ERROR) -> WIN32_ERROR {
+    const RPC_S_INVALID_BINDING: WIN32_ERROR = WIN32_ERROR(1702);
+    const ATTEMPTS: u64 = 3;
+    let mut attempt = 1;
+    loop {
+        let result = call();
+        if result != RPC_S_INVALID_BINDING || attempt == ATTEMPTS {
+            return result;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10 * attempt));
+        attempt += 1;
     }
 }
 

@@ -15,7 +15,7 @@ change, so a laptop that sits on AC with a full battery wakes it not at all
 | Crate | Owns | Depends on |
 |---|---|---|
 | `litebrisk-battery` | The window, the views, the tray. Thin: it wires library crates to views. | everything below, `gpui` |
-| `platform` | Windows API calls. All `unsafe` code. | `windows` |
+| `platform` | Windows API calls: batteries, power state, schemes and notifications, process facts. All `unsafe` code. | `windows` |
 | `xtask` | Project tasks: budget, layering, notices. Not shipped. | `platform` |
 
 Planned, each added with its first real use:
@@ -40,6 +40,8 @@ Planned, each added with its first real use:
 The reasoning behind the design is in [adr](adr):
 
 - [0001](adr/0001-ui-stack.md) UI on GPUI, no component library
+- [0002](adr/0002-collection.md) Collecting battery readings: driver waits, power
+  callbacks, polling only while visible
 
 What the battery drivers of tested machines report, and what the app shows when a value is
 missing: [capabilities.md](capabilities.md).

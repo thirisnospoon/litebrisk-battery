@@ -39,6 +39,8 @@ One battery, BYD L24B3PK2, lithium polymer ("LiP").
 | Driver's own time estimate | yes |
 | Status wait | honoured: a wait for a capacity change returned after 54 s, when the remaining capacity dropped by 30 mWh; a wait with nothing changing ran to its timeout and returned the current status |
 | Power schemes | Balanced (active) and one user scheme; all seven settings the profiles use read on AC and on battery |
+| Power notifications | AC/DC, percentage, battery saver and active scheme arrive at once after subscribing |
+| Waits on a second, overlapped handle | cancel within milliseconds |
 
 Plugged in at 98%, the driver reported AC online, not charging, discharging at 0.6–2.8 W,
 and Windows reported not charging. The app must show this as "Plugged in, not charging"
@@ -46,6 +48,10 @@ and must not treat the discharge rate as the laptop's draw from the wall.
 
 The full-charge capacity is 102% of the designed one: the case where health is shown as
 the measured ratio with a note on controller tolerance, not as negative wear.
+
+Power API calls (`PowerReadACValueIndex` and the others) failed about once in twenty test runs
+with `RPC_S_INVALID_BINDING` (1702) when other threads were busy; repeating the call
+succeeds, so the app repeats it up to three times.
 
 The hibernate timeout on battery reads 2147483647 s in the active scheme. What Windows
 shows for that value has not been checked yet.

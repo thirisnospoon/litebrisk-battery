@@ -7,7 +7,7 @@
 
 use std::time::Instant;
 
-use platform::battery::{self, Battery, Wait};
+use platform::battery::{self, Battery, Cancel, Wait};
 use platform::power::{self, Setting};
 
 fn main() {
@@ -59,7 +59,7 @@ fn main() {
             high: capacity.saturating_add(1),
         };
         let started = Instant::now();
-        let result = b.wait_status(wait);
+        let result = b.waiter().and_then(|mut w| w.wait(wait, &Cancel::new()?));
         println!(
             "  wait for a change of more than 1 unit, up to {wait_ms} ms: returned after {} ms with {result:?}",
             started.elapsed().as_millis()

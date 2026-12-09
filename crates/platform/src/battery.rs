@@ -18,13 +18,15 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
 };
 use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_FUNCTION, ERROR_NO_MORE_ITEMS,
-    ERROR_NO_SUCH_DEVICE, ERROR_NOT_SUPPORTED, GENERIC_READ, GENERIC_WRITE, WIN32_ERROR,
+    ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_FUNCTION, ERROR_IO_PENDING,
+    ERROR_NO_MORE_ITEMS, ERROR_NO_SUCH_DEVICE, ERROR_NOT_SUPPORTED, ERROR_OPERATION_ABORTED,
+    GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0, WIN32_ERROR,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
-use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::System::IO::{CancelIoEx, DeviceIoControl, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Power::{
     BATTERY_CAPACITY_RELATIVE, BATTERY_CHARGING, BATTERY_INFORMATION, BATTERY_MANUFACTURE_DATE,
     BATTERY_POWER_ON_LINE, BATTERY_QUERY_INFORMATION, BATTERY_QUERY_INFORMATION_LEVEL,
@@ -33,6 +35,9 @@ use windows::Win32::System::Power::{
     BatteryEstimatedTime, BatteryInformation, BatteryManufactureDate, BatteryManufactureName,
     BatterySerialNumber, BatteryTemperature, BatteryUniqueID, IOCTL_BATTERY_QUERY_INFORMATION,
     IOCTL_BATTERY_QUERY_STATUS, IOCTL_BATTERY_QUERY_TAG,
+};
+use windows::Win32::System::Threading::{
+    CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects,
 };
 use windows::core::{GUID, PCWSTR};
 
@@ -168,6 +173,7 @@ impl Drop for DeviceSet {
 /// An open battery device and the tag of the battery in it.
 #[derive(Debug)]
 pub struct Battery {
+    path: DevicePath,
     device: OwnedHandle,
     tag: u32,
 }
@@ -207,7 +213,7 @@ pub struct Status {
     pub rate: Option<i32>,
 }
 
-/// What [`Battery::wait_status`] waits for: it returns as soon as the power state differs
+/// What [`Waiter::wait`] waits for: it returns as soon as the power state differs
 /// from `power_state`, the capacity leaves `low..=high`, or `timeout_ms` passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Wait {
@@ -224,29 +230,32 @@ pub struct ManufactureDate {
     pub day: u8,
 }
 
+/// Opens a battery device. Read and write access are what the battery IOCTLs need; nothing is
+/// written to the battery.
+fn open_device(path: &DevicePath, flags: FILE_FLAGS_AND_ATTRIBUTES) -> io::Result<OwnedHandle> {
+    let mut wide = path.0.clone();
+    wide.push(0);
+    // SAFETY: `wide` is a NUL-terminated UTF-16 path that outlives the call; no security
+    // attributes and no template.
+    let raw = unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            GENERIC_READ.0 | GENERIC_WRITE.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            flags,
+            None,
+        )
+    }?;
+    // SAFETY: `raw` was just opened and nothing else holds it.
+    Ok(unsafe { OwnedHandle::new(raw) })
+}
+
 impl Battery {
     /// Opens the battery at `path`. Fails with [`Error::Empty`] when the slot holds none.
     pub fn open(path: &DevicePath) -> Result<Self, Error> {
-        let mut wide = path.0.clone();
-        wide.push(0);
-        // SAFETY: `wide` is a NUL-terminated UTF-16 path that outlives the call; no security
-        // attributes and no template. Read and write access are what the battery IOCTLs need;
-        // nothing is written to the battery.
-        let raw = unsafe {
-            CreateFileW(
-                PCWSTR(wide.as_ptr()),
-                GENERIC_READ.0 | GENERIC_WRITE.0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                None,
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
-                None,
-            )
-        }
-        .map_err(io::Error::from)?;
-        // SAFETY: `raw` was just opened and nothing else holds it.
-        let device = unsafe { OwnedHandle::new(raw) };
-
+        let device = open_device(path, FILE_ATTRIBUTE_NORMAL)?;
         let wait_ms = 0u32;
         let mut tag = 0u32;
         ioctl(&device, IOCTL_BATTERY_QUERY_TAG, &wait_ms, &mut tag).map_err(|e| {
@@ -259,7 +268,21 @@ impl Battery {
         if tag == 0 {
             return Err(Error::Empty);
         }
-        Ok(Self { device, tag })
+        Ok(Self {
+            path: path.clone(),
+            device,
+            tag,
+        })
+    }
+
+    /// A second handle to the device for waiting on status changes from another thread.
+    pub fn waiter(&self) -> Result<Waiter, Error> {
+        let device = open_device(&self.path, FILE_FLAG_OVERLAPPED)?;
+        Ok(Waiter {
+            device,
+            done: Event::new()?,
+            tag: self.tag,
+        })
     }
 
     pub fn tag(&self) -> u32 {
@@ -286,22 +309,10 @@ impl Battery {
 
     /// The state now, without waiting.
     pub fn status(&self) -> Result<Status, Error> {
-        self.wait_status(Wait {
-            timeout_ms: 0,
-            power_state: 0,
-            low: 0,
-            high: 0,
-        })
-    }
-
-    /// Blocks the calling thread until `wait` is met; see [`Wait`].
-    pub fn wait_status(&self, wait: Wait) -> Result<Status, Error> {
+        // A wait with a zero timeout returns at once.
         let input = BATTERY_WAIT_STATUS {
             BatteryTag: self.tag,
-            Timeout: wait.timeout_ms,
-            PowerState: wait.power_state,
-            LowCapacity: wait.low,
-            HighCapacity: wait.high,
+            ..Default::default()
         };
         let mut status = BATTERY_STATUS::default();
         ioctl(
@@ -310,17 +321,8 @@ impl Battery {
             &input,
             &mut status,
         )
-        .map_err(|e| self.error(e))?;
-        Ok(Status {
-            power_online: status.PowerState & BATTERY_POWER_ON_LINE != 0,
-            charging: status.PowerState & BATTERY_CHARGING != 0,
-            discharging: status.PowerState & BATTERY_DISCHARGING != 0,
-            critical: status.PowerState & BATTERY_CRITICAL != 0,
-            capacity: (status.Capacity != BATTERY_UNKNOWN_CAPACITY).then_some(status.Capacity),
-            voltage_mv: (status.Voltage != BATTERY_UNKNOWN_VOLTAGE).then_some(status.Voltage),
-            // BATTERY_UNKNOWN_RATE is 0x8000_0000, i32::MIN once read as the signed field.
-            rate: (status.Rate as u32 != BATTERY_UNKNOWN_RATE).then_some(status.Rate),
-        })
+        .map_err(error)?;
+        Ok(convert(&status))
     }
 
     /// The raw power state flags of a status, for [`Wait::power_state`].
@@ -416,15 +418,151 @@ impl Battery {
             InformationLevel: level,
             AtRate: 0,
         };
-        ioctl(&self.device, IOCTL_BATTERY_QUERY_INFORMATION, &input, out).map_err(|e| self.error(e))
+        ioctl(&self.device, IOCTL_BATTERY_QUERY_INFORMATION, &input, out).map_err(error)
+    }
+}
+
+/// Waits for a battery's status to change, on a thread of its own, until cancelled.
+#[derive(Debug)]
+pub struct Waiter {
+    device: OwnedHandle,
+    done: Event,
+    tag: u32,
+}
+
+/// Ends a [`Waiter::wait`] in progress on another thread, and every later one until
+/// [`Cancel::reset`].
+#[derive(Debug)]
+pub struct Cancel(Event);
+
+impl Cancel {
+    pub fn new() -> io::Result<Self> {
+        Ok(Self(Event::new()?))
     }
 
-    fn error(&self, e: io::Error) -> Error {
-        if is_gone(&e) {
-            Error::TagChanged
-        } else {
-            Error::Io(e)
+    pub fn cancel(&self) {
+        self.0.set();
+    }
+
+    pub fn reset(&self) {
+        self.0.reset();
+    }
+}
+
+/// How much longer than the driver's own timeout a wait may take before it is abandoned.
+const WAIT_GRACE_MS: u32 = 5_000;
+
+impl Waiter {
+    /// Blocks until `wait` is met (see [`Wait`]) and returns the status then, or returns
+    /// `None` once `cancel` is set. A driver that overruns the timeout by more than a few
+    /// seconds is treated like a cancel.
+    pub fn wait(&mut self, wait: Wait, cancel: &Cancel) -> Result<Option<Status>, Error> {
+        let input = BATTERY_WAIT_STATUS {
+            BatteryTag: self.tag,
+            Timeout: wait.timeout_ms,
+            PowerState: wait.power_state,
+            LowCapacity: wait.low,
+            HighCapacity: wait.high,
+        };
+        let mut status = BATTERY_STATUS::default();
+        self.done.reset();
+        let mut overlapped = OVERLAPPED {
+            hEvent: self.done.raw(),
+            ..Default::default()
+        };
+
+        // SAFETY: `input`, `status` and `overlapped` live on this frame, and this function does
+        // not return before the request is complete: either it finishes by itself, or it is
+        // cancelled and `GetOverlappedResult` below waits for it to end.
+        let started = unsafe {
+            DeviceIoControl(
+                self.device.raw(),
+                IOCTL_BATTERY_QUERY_STATUS,
+                Some((&raw const input).cast::<c_void>()),
+                size_of::<BATTERY_WAIT_STATUS>() as u32,
+                Some((&raw mut status).cast::<c_void>()),
+                size_of::<BATTERY_STATUS>() as u32,
+                None,
+                Some(&mut overlapped),
+            )
+        };
+        let mut cancelled = false;
+        match started {
+            Ok(()) => {}
+            Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
+                let limit = wait.timeout_ms.saturating_add(WAIT_GRACE_MS);
+                // SAFETY: both handles are live events owned by `self` and `cancel`.
+                let woke = unsafe {
+                    WaitForMultipleObjects(&[self.done.raw(), cancel.0.raw()], false, limit)
+                };
+                if woke != WAIT_OBJECT_0 {
+                    cancelled = true;
+                    // SAFETY: cancels only this request; it may have finished meanwhile, which
+                    // makes the call fail harmlessly.
+                    let _ = unsafe { CancelIoEx(self.device.raw(), Some(&overlapped)) };
+                }
+            }
+            Err(e) => return Err(error(e.into())),
         }
+        let mut returned = 0u32;
+        // SAFETY: `overlapped` belongs to the request started above; waiting makes sure the
+        // driver no longer touches the buffers on this frame.
+        let finished =
+            unsafe { GetOverlappedResult(self.device.raw(), &overlapped, &mut returned, true) };
+        match finished {
+            Ok(()) if !cancelled => Ok(Some(convert(&status))),
+            Ok(()) => Ok(None),
+            Err(e) if e.code() == ERROR_OPERATION_ABORTED.to_hresult() => Ok(None),
+            Err(e) => Err(error(e.into())),
+        }
+    }
+}
+
+/// A manual-reset event.
+#[derive(Debug)]
+struct Event(OwnedHandle);
+
+impl Event {
+    fn new() -> io::Result<Self> {
+        // SAFETY: an unnamed, manual-reset event, initially not set.
+        let raw = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }?;
+        // SAFETY: `raw` was just created and nothing else holds it.
+        Ok(Self(unsafe { OwnedHandle::new(raw) }))
+    }
+
+    fn raw(&self) -> HANDLE {
+        self.0.raw()
+    }
+
+    fn set(&self) {
+        // SAFETY: the event is live; setting it cannot fail for a valid handle.
+        let _ = unsafe { SetEvent(self.0.raw()) };
+    }
+
+    fn reset(&self) {
+        // SAFETY: as for `set`.
+        let _ = unsafe { ResetEvent(self.0.raw()) };
+    }
+}
+
+fn convert(status: &BATTERY_STATUS) -> Status {
+    Status {
+        power_online: status.PowerState & BATTERY_POWER_ON_LINE != 0,
+        charging: status.PowerState & BATTERY_CHARGING != 0,
+        discharging: status.PowerState & BATTERY_DISCHARGING != 0,
+        critical: status.PowerState & BATTERY_CRITICAL != 0,
+        capacity: (status.Capacity != BATTERY_UNKNOWN_CAPACITY).then_some(status.Capacity),
+        voltage_mv: (status.Voltage != BATTERY_UNKNOWN_VOLTAGE).then_some(status.Voltage),
+        // BATTERY_UNKNOWN_RATE is 0x8000_0000, i32::MIN once read as the signed field.
+        rate: (status.Rate as u32 != BATTERY_UNKNOWN_RATE).then_some(status.Rate),
+    }
+}
+
+fn error(e: io::Error) -> Error {
+    if is_gone(&e) {
+        Error::TagChanged
+    } else {
+        Error::Io(e)
     }
 }
 
@@ -530,6 +668,74 @@ mod tests {
         let paths = list().unwrap();
         assert!(paths.len() <= MAX_BATTERIES as usize);
         assert!(paths.iter().all(|p| !p.display().is_empty()));
+    }
+
+    fn first_battery() -> Option<Battery> {
+        list().unwrap().iter().find_map(|p| Battery::open(p).ok())
+    }
+
+    /// A wait that nothing in a test run ends early: the current power state and a band the
+    /// capacity cannot leave.
+    fn unchanged(battery: &Battery) -> Wait {
+        let now = battery.status().unwrap();
+        Wait {
+            timeout_ms: 0,
+            power_state: Battery::power_state_flags(&now),
+            low: 0,
+            high: u32::MAX - 1,
+        }
+    }
+
+    #[test]
+    fn a_wait_ends_at_its_timeout_with_the_status() {
+        let Some(battery) = first_battery() else {
+            return;
+        };
+        let mut waiter = battery.waiter().unwrap();
+        let cancel = Cancel::new().unwrap();
+        let wait = Wait {
+            timeout_ms: 300,
+            ..unchanged(&battery)
+        };
+        let started = std::time::Instant::now();
+        let status = waiter.wait(wait, &cancel).unwrap();
+        let took = started.elapsed();
+        assert!(status.is_some());
+        assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
+    }
+
+    #[test]
+    fn a_cancelled_wait_returns_promptly() {
+        let Some(battery) = first_battery() else {
+            return;
+        };
+        let mut waiter = battery.waiter().unwrap();
+        let cancel = std::sync::Arc::new(Cancel::new().unwrap());
+        let wait = Wait {
+            timeout_ms: 60_000,
+            ..unchanged(&battery)
+        };
+        let canceller = {
+            let cancel = cancel.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                cancel.cancel();
+            })
+        };
+        let started = std::time::Instant::now();
+        let status = waiter.wait(wait, &cancel).unwrap();
+        canceller.join().unwrap();
+        assert_eq!(status, None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+
+        // Still cancelled: the next wait returns at once.
+        assert_eq!(waiter.wait(wait, &cancel).unwrap(), None);
+        cancel.reset();
+        let short = Wait {
+            timeout_ms: 100,
+            ..wait
+        };
+        assert!(waiter.wait(short, &cancel).unwrap().is_some());
     }
 
     #[test]
