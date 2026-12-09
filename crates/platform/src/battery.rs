@@ -217,10 +217,16 @@ pub struct Status {
 /// from `power_state`, the capacity leaves `low..=high`, or `timeout_ms` passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Wait {
+    /// Zero returns the status at once; [`Wait::FOREVER`] waits until the condition is met
+    /// or the wait is cancelled.
     pub timeout_ms: u32,
     pub power_state: u32,
     pub low: u32,
     pub high: u32,
+}
+
+impl Wait {
+    pub const FOREVER: u32 = u32::MAX;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -712,7 +718,7 @@ mod tests {
         let mut waiter = battery.waiter().unwrap();
         let cancel = std::sync::Arc::new(Cancel::new().unwrap());
         let wait = Wait {
-            timeout_ms: 60_000,
+            timeout_ms: Wait::FOREVER,
             ..unchanged(&battery)
         };
         let canceller = {

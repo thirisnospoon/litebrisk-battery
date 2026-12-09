@@ -254,9 +254,29 @@ fn check(result: WIN32_ERROR) -> io::Result<()> {
     }
 }
 
+/// A GUID as Windows writes it in `powercfg`, lowercase with dashes:
+/// `381b4222-f694-41f0-9685-ff5bb260df2e`.
+pub fn guid_text(guid: &GUID) -> String {
+    let d = guid.data4;
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        guid.data1, guid.data2, guid.data3, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guids_are_written_as_powercfg_writes_them() {
+        let balanced = GUID::from_u128(0x381b4222_f694_41f0_9685_ff5bb260df2e);
+        assert_eq!(guid_text(&balanced), "381b4222-f694-41f0-9685-ff5bb260df2e");
+        assert_eq!(
+            guid_text(&GUID::zeroed()),
+            "00000000-0000-0000-0000-000000000000"
+        );
+    }
 
     #[test]
     fn system_status_reads() {
