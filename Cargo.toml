@@ -12,9 +12,13 @@ repository = "https://github.com/thirisnospoon/litebrisk-battery"
 publish = false
 
 [workspace.dependencies]
+domain = { path = "crates/domain" }
 platform = { path = "crates/platform" }
+store = { path = "crates/store" }
 
 gpui = "=0.2.2"
+# SQLite compiled in, so every machine runs the same version (docs/adr/0003-storage.md).
+rusqlite = { version = "0.43", features = ["bundled"] }
 # Already in the build through gpui.
 thiserror = "2"
 # Already in the build through gpui; the version must stay in step with it.
