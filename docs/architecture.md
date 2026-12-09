@@ -15,7 +15,7 @@ change, so a laptop that sits on AC with a full battery wakes it not at all
 | Crate | Owns | Depends on |
 |---|---|---|
 | `litebrisk-battery` | The window, the views, the tray. Thin: it wires library crates to views. | everything below, `gpui` |
-| `platform` | Windows API calls: batteries, power state, schemes and notifications, process facts. All `unsafe` code. | `windows` |
+| `platform` | Windows API calls: batteries, power state, schemes and notifications, the tray icon, process facts. All `unsafe` code. | `windows` |
 | `xtask` | Project tasks: budget, layering, notices. Not shipped. | `platform` |
 
 Planned, each added with its first real use:
