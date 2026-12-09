@@ -14,7 +14,7 @@ use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+    EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, ShowWindow,
 };
 use windows::core::BOOL;
 
@@ -78,9 +78,25 @@ pub fn cpu_time(child: &Child) -> io::Result<Duration> {
 
 /// Whether process `pid` owns a visible top-level window.
 pub fn has_visible_window(pid: u32) -> bool {
+    !visible_windows(pid).is_empty()
+}
+
+/// Hides the visible top-level windows of process `pid`, as a window closed to the tray is
+/// hidden, and returns how many there were. For measuring the app from outside.
+pub fn hide_windows(pid: u32) -> usize {
+    let windows = visible_windows(pid);
+    for &window in &windows {
+        // SAFETY: `window` is a top-level window handle; hiding a window that has gone since
+        // the enumeration fails harmlessly.
+        let _ = unsafe { ShowWindow(window, SW_HIDE) };
+    }
+    windows.len()
+}
+
+fn visible_windows(pid: u32) -> Vec<HWND> {
     struct Search {
         pid: u32,
-        found: bool,
+        found: Vec<HWND>,
     }
 
     unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> BOOL {
@@ -92,15 +108,17 @@ pub fn has_visible_window(pid: u32) -> bool {
         unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
         // SAFETY: as above.
         if owner == search.pid && unsafe { IsWindowVisible(window) }.as_bool() {
-            search.found = true;
-            return BOOL(0);
+            search.found.push(window);
         }
         BOOL(1)
     }
 
-    let mut search = Search { pid, found: false };
-    // SAFETY: `visit` matches WNDENUMPROC and only reads the `Search` passed in `lparam`,
-    // which outlives the call. Stopping early is reported as an error; `found` is the answer.
+    let mut search = Search {
+        pid,
+        found: Vec::new(),
+    };
+    // SAFETY: `visit` matches WNDENUMPROC and only touches the `Search` passed in `lparam`,
+    // which outlives the call.
     let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut search as isize)) };
     search.found
 }

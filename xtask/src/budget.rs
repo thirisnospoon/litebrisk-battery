@@ -15,6 +15,8 @@ const MB: f64 = 1024.0 * 1024.0;
 const SETTLE: Duration = Duration::from_secs(5);
 /// How long idle CPU is measured.
 const IDLE_WINDOW: Duration = Duration::from_secs(10);
+/// How long the app sits after its window is hidden before CPU is measured again.
+const HIDDEN_SETTLE: Duration = Duration::from_secs(2);
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct Limit {
@@ -23,7 +25,7 @@ struct Limit {
     max: f64,
 }
 
-const LIMITS: [Limit; 4] = [
+const LIMITS: [Limit; 5] = [
     Limit {
         key: "exe_size",
         unit: "MB",
@@ -42,6 +44,12 @@ const LIMITS: [Limit; 4] = [
     // 20 ms of CPU in 10 s: 0.2% of one core.
     Limit {
         key: "idle_cpu",
+        unit: "ms/10s",
+        max: 20.0,
+    },
+    // The window hidden, as when it is closed to the tray.
+    Limit {
+        key: "hidden_cpu",
         unit: "ms/10s",
         max: 20.0,
     },
@@ -76,6 +84,17 @@ pub(crate) fn run(args: &[String]) -> Result<(), Failure> {
     std::thread::sleep(IDLE_WINDOW);
     let cpu_after = platform::process::cpu_time(&app.child).map_err(broken("CPU time"))?;
     let memory = platform::process::memory(app.child.id()).map_err(broken("memory"))?;
+
+    if platform::process::hide_windows(app.child.id()) == 0 {
+        return Err(Failure::Broken(
+            "the app has no visible window to hide".into(),
+        ));
+    }
+    std::thread::sleep(HIDDEN_SETTLE);
+    let hidden_before = platform::process::cpu_time(&app.child).map_err(broken("CPU time"))?;
+    std::thread::sleep(IDLE_WINDOW);
+    let hidden_after = platform::process::cpu_time(&app.child).map_err(broken("CPU time"))?;
+    let hidden_memory = platform::process::memory(app.child.id()).map_err(broken("memory"))?;
     drop(app);
 
     starts.sort_by(f64::total_cmp);
@@ -89,6 +108,10 @@ pub(crate) fn run(args: &[String]) -> Result<(), Failure> {
         (
             "idle_cpu",
             cpu_after.saturating_sub(cpu_before).as_secs_f64() * 1000.0,
+        ),
+        (
+            "hidden_cpu",
+            hidden_after.saturating_sub(hidden_before).as_secs_f64() * 1000.0,
         ),
     ];
 
@@ -117,6 +140,10 @@ pub(crate) fn run(args: &[String]) -> Result<(), Failure> {
     println!(
         "idle working set (shared pages included): {:.1} MB",
         memory.working_set as f64 / MB
+    );
+    println!(
+        "hidden private working set: {:.1} MB",
+        hidden_memory.private_working_set as f64 / MB
     );
 
     if over.is_empty() {

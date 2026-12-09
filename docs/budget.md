@@ -10,6 +10,7 @@ the pull request makes the case for raising it.
 | Process start to visible window, median | 500 ms | 250–383 ms |
 | Idle private working set, 5 s after start | 80 MB | 18–30 MB |
 | Idle CPU time over 10 s | 20 ms | 0 ms |
+| Idle CPU time over 10 s, window hidden | 20 ms | 0 ms |
 | Private working set with a year of history open | 100 MB | not measured yet |
 
 Measured on the reference laptop: Lenovo 83HU, Ryzen 7 7735HS, Radeon 680M, 28 GB RAM
@@ -45,6 +46,8 @@ That test does not exist yet.
 - Idle memory is the private working set: what Task Manager shows as "Memory". The full
   working set, shared pages included, is printed next to it.
 - Idle CPU is the kernel and user time the process uses in 10 s while nothing happens.
+  It is measured twice: with the window visible, then with it hidden as when the window is
+  closed to the tray. The hidden window's private working set is printed too (18.7 MB).
 
 The first run after a build is slower (383 ms median, one launch at 611 ms) while Windows
 caches the new binary; later runs settle at about 250 ms.
