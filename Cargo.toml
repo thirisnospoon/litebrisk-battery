@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+exclude = ["third_party"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/litebrisk/litebrisk-battery"
+publish = false
+
+[workspace.dependencies]
+platform = { path = "crates/platform" }
+
+gpui = "=0.2.2"
+# Already in the build through gpui; the version must stay in step with it.
+windows = "0.61"
+
+# gpui 0.2.2 keeps a map entry for every entity ever drawn, released ones included: a slow
+# leak in long sessions. third_party/gpui is that release with the entries removed
+# (third_party/gpui/PATCHES.md).
+[patch.crates-io]
+gpui = { path = "third_party/gpui" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+large_stack_arrays = "warn"
+needless_pass_by_value = "warn"
+redundant_clone = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# Dependencies are optimized in debug builds too: an unoptimized GPUI redraws visibly slowly.
+[profile.dev.package."*"]
+opt-level = 2

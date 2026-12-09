@@ -1,0 +1,180 @@
+//! Facts about running processes: memory, windows and start time.
+
+use std::io;
+use std::mem::size_of;
+use std::os::windows::io::AsRawHandle;
+use std::process::Child;
+use std::time::{Duration, SystemTime};
+
+use windows::Win32::Foundation::{FILETIME, HANDLE, HWND, LPARAM};
+use windows::Win32::System::ProcessStatus::{
+    GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
+};
+use windows::Win32::System::Threading::{
+    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+};
+use windows::core::BOOL;
+
+use crate::handle::OwnedHandle;
+
+/// Memory of one process, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessMemory {
+    /// Physical memory the process uses, pages shared with other processes included.
+    pub working_set: u64,
+    /// The part of the working set no other process can share: what Task Manager shows as
+    /// "Memory".
+    pub private_working_set: u64,
+    /// Memory committed for the process alone, resident or paged out.
+    pub private_commit: u64,
+}
+
+/// The memory of process `pid`.
+pub fn memory(pid: u32) -> io::Result<ProcessMemory> {
+    let process = open(pid)?;
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX2 {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `counters` is a writable PROCESS_MEMORY_COUNTERS_EX2 whose size is passed as
+    // `cb`, which is how the API tells the extended layout from the basic one.
+    unsafe {
+        GetProcessMemoryInfo(
+            process.raw(),
+            (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
+            counters.cb,
+        )
+    }?;
+    Ok(ProcessMemory {
+        working_set: counters.WorkingSetSize as u64,
+        private_working_set: counters.PrivateWorkingSetSize as u64,
+        private_commit: counters.PrivateUsage as u64,
+    })
+}
+
+/// When the system created `child`.
+pub fn start_time(child: &Child) -> io::Result<SystemTime> {
+    let process = HANDLE(child.as_raw_handle());
+    let (mut created, mut exited, mut kernel, mut user) = Default::default();
+    // SAFETY: `process` is borrowed from `child`, which outlives the call; the four
+    // out-pointers are distinct, writable FILETIMEs.
+    unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) }?;
+    Ok(system_time(created))
+}
+
+/// CPU time `child` has used so far, in kernel and user mode together.
+pub fn cpu_time(child: &Child) -> io::Result<Duration> {
+    let process = HANDLE(child.as_raw_handle());
+    let (mut created, mut exited, mut kernel, mut user) = Default::default();
+    // SAFETY: as in `start_time`.
+    unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) }?;
+    Ok(Duration::from_nanos(
+        (ticks(kernel) + ticks(user)).saturating_mul(100),
+    ))
+}
+
+/// Whether process `pid` owns a visible top-level window.
+pub fn has_visible_window(pid: u32) -> bool {
+    struct Search {
+        pid: u32,
+        found: bool,
+    }
+
+    unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> BOOL {
+        // SAFETY: `data` is the address of the `Search` below, alive for the whole
+        // enumeration and touched by nothing else while it runs.
+        let search = unsafe { &mut *(data.0 as *mut Search) };
+        let mut owner = 0;
+        // SAFETY: `window` comes from the enumeration; `owner` is a writable u32.
+        unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
+        // SAFETY: as above.
+        if owner == search.pid && unsafe { IsWindowVisible(window) }.as_bool() {
+            search.found = true;
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    let mut search = Search { pid, found: false };
+    // SAFETY: `visit` matches WNDENUMPROC and only reads the `Search` passed in `lparam`,
+    // which outlives the call. Stopping early is reported as an error; `found` is the answer.
+    let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut search as isize)) };
+    search.found
+}
+
+fn open(pid: u32) -> io::Result<OwnedHandle> {
+    // SAFETY: plain call; the handle it returns is owned by the guard below.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }?;
+    // SAFETY: `raw` was just opened and nothing else holds it.
+    Ok(unsafe { OwnedHandle::new(raw) })
+}
+
+/// A file time or duration in 100 ns units.
+fn ticks(time: FILETIME) -> u64 {
+    (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+}
+
+/// Windows file time (100 ns since 1601) as a `SystemTime`.
+fn system_time(time: FILETIME) -> SystemTime {
+    const UNIX_EPOCH_AS_FILETIME: u64 = 116_444_736_000_000_000;
+    let since_unix = ticks(time).saturating_sub(UNIX_EPOCH_AS_FILETIME);
+    SystemTime::UNIX_EPOCH + Duration::from_nanos(since_unix.saturating_mul(100))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_of_this_process_is_plausible() {
+        let m = memory(std::process::id()).unwrap();
+        assert!(m.private_working_set > 0);
+        assert!(m.private_working_set <= m.working_set);
+    }
+
+    #[test]
+    fn memory_of_a_missing_process_is_an_error() {
+        // Process ids are multiples of four; this one is never assigned.
+        assert!(memory(3).is_err());
+    }
+
+    #[test]
+    fn file_time_converts_to_unix_time() {
+        let epoch = FILETIME {
+            dwLowDateTime: 0xD53E_8000,
+            dwHighDateTime: 0x019D_B1DE,
+        };
+        assert_eq!(system_time(epoch), SystemTime::UNIX_EPOCH);
+        assert_eq!(system_time(FILETIME::default()), SystemTime::UNIX_EPOCH);
+    }
+
+    #[test]
+    fn a_child_has_a_recent_start_time() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "exit"])
+            .spawn()
+            .unwrap();
+        let started = start_time(&child).unwrap();
+        child.wait().unwrap();
+        let age = SystemTime::now().duration_since(started).unwrap();
+        assert!(age < Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_busy_child_uses_cpu_time() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "for /l %i in (1,1,200000) do @rem"])
+            .spawn()
+            .unwrap();
+        child.wait().unwrap();
+        assert!(cpu_time(&child).unwrap() > Duration::ZERO);
+    }
+
+    #[test]
+    fn a_console_child_has_no_visible_window() {
+        assert!(!has_visible_window(std::process::id()));
+    }
+}

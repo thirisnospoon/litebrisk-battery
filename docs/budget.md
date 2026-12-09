@@ -1,0 +1,50 @@
+# Budget
+
+An app that helps a battery last must not drain it. These limits apply to the release build
+and are checked by `cargo xtask budget` in CI. A change that goes over one is a bug unless
+the pull request makes the case for raising it.
+
+| Measure | Limit | Measured 2026-12-09 |
+|---|---|---|
+| `litebrisk-battery.exe` size | 20 MB | 4.6 MB |
+| Process start to visible window, median | 500 ms | 250–383 ms |
+| Idle private working set, 5 s after start | 80 MB | 18–30 MB |
+| Idle CPU time over 10 s | 20 ms | 0 ms |
+| Private working set with a year of history open | 100 MB | not measured yet |
+
+Measured on the reference laptop: Lenovo 83HU, Ryzen 7 7735HS, Radeon 680M, 28 GB RAM
+usable, Windows 11, NVMe SSD, on AC. The app at this point is an empty window; the numbers
+are the floor that GPUI sets, not the finished app.
+
+## Wakeups
+
+While nothing changes on screen the UI thread sleeps: no timers, no polling, no animation.
+GPUI 0.2.2 woke it on every display refresh; the patched copy in `third_party/gpui` does
+not (see `PATCHES.md` there).
+
+The collector is the one part allowed to wake, and only as much as its job needs:
+
+| State | Battery reads |
+|---|---|
+| Window visible | every 2–5 s |
+| Window hidden or closed to the tray, on battery | when the driver reports a change in charge or power state, at most once every 60 s otherwise |
+| Window hidden or closed to the tray, on AC, battery full | none until the power state changes |
+| Sleep | none; the history gets a boundary at resume |
+
+Collecting in the background must cost no more than 2% of the laptop's discharge rate
+without the app, measured over an hour on battery with the screen at fixed brightness.
+That test does not exist yet.
+
+## How
+
+`cargo xtask budget [--build] [--exe PATH] [--runs N]`
+
+- Startup runs from the process creation time the system records to the moment the main
+  window is visible. The first frame follows within a few milliseconds; an exact first-frame
+  time needs a probe inside the app.
+- Idle memory is the private working set: what Task Manager shows as "Memory". The full
+  working set, shared pages included, is printed next to it.
+- Idle CPU is the kernel and user time the process uses in 10 s while nothing happens.
+
+The first run after a build is slower (383 ms median, one launch at 611 ms) while Windows
+caches the new binary; later runs settle at about 250 ms.

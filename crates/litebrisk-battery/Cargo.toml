@@ -1,0 +1,15 @@
+[package]
+name = "litebrisk-battery"
+description = "See how your laptop battery is doing and make it last longer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,18 @@
+//! Operating-system services the rest of the workspace needs.
+//!
+//! Windows only for now. Every `unsafe` block in the workspace lives in this crate.
+
+#![cfg_attr(
+    windows,
+    expect(
+        unsafe_code,
+        reason = "Windows API calls; each block states why it is sound"
+    )
+)]
+
+#[cfg(not(windows))]
+compile_error!("Litebrisk Battery runs on Windows only for now; see docs/architecture.md.");
+
+mod handle;
+
+pub mod process;
