@@ -32,6 +32,12 @@ The collector is the one part allowed to wake, and only as much as its job needs
 | Window hidden or closed to the tray, on AC, battery full | none until the power state changes |
 | Sleep | none; the history gets a boundary at resume |
 
+"When the driver reports a change" is the driver's own pace: the reference laptop's driver
+ends a wait whenever its status changes, every 1–45 s while charging. The collector's
+thread wakes for each, compares the status with the band and goes back to sleep; nothing
+is written or shown unless the charge left the band or the state changed. Hidden, the
+collector used 0 ms of CPU in 10 s on that laptop.
+
 Collecting in the background must cost no more than 2% of the laptop's discharge rate
 without the app, measured over an hour on battery with the screen at fixed brightness.
 That test does not exist yet.

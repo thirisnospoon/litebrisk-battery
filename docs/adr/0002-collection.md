@@ -11,8 +11,10 @@ three ways and uses the cheapest that answers the question at hand:
   `IOCTL_BATTERY_QUERY_STATUS` and a `BATTERY_WAIT_STATUS`: return when the power state
   changes, when the remaining capacity leaves a band around its current value, or when a
   timeout passes. The thread sleeps in the kernel in between. The band is the reporting
-  granularity of the battery, at least 0.5% of its full charge; the timeout is 60 s on
-  battery and 1 h on AC.
+  granularity of the battery: 0.5% of its full charge. On battery power the wait times out
+  after 60 s; on AC it has no timeout, so a laptop on AC with a full battery is not woken
+  at all. The driver on the reference laptop accepts a wait without a timeout and ends it
+  at once when it is cancelled.
 - **Power notifications.** `PowerSettingRegisterNotification` and
   `PowerRegisterSuspendResumeNotification` with `DEVICE_NOTIFY_CALLBACK` report AC/DC
   changes, the battery percentage, battery saver, the active scheme, suspend and resume.
@@ -26,7 +28,7 @@ not wake (see [budget.md](../budget.md)).
 
 Each reading becomes a sample with its source and quality. The UI gets an immutable
 snapshot over a bounded channel and redraws at most once per new snapshot. Samples are
-written in batches; storage has its own ADR.
+written in batches ([0003](0003-storage.md)).
 
 ## Why
 
@@ -54,11 +56,15 @@ the wait: a wait returned after 54 s, the moment the remaining capacity dropped 
 
 ## Failure modes
 
-- The driver ignores the wait and returns at once. A loop around it would spin. Every wait
-  that returns early with nothing changed counts as a strike; after three in a row the
-  battery is read by a 60 s timer instead, and the reason is logged.
-- The battery is removed or replaced: the wait fails with a stale tag. The thread opens the
-  device again; a new tag starts a new history for that battery.
+- The driver ignores the wait and returns at once. A loop around it would spin. A wait that
+  returns within a second with the status exactly as before counts as a strike; after three
+  in a row the battery is read by a 60 s timer instead. Drivers also end waits early on any
+  change of their own status (the reference laptop's does, every 1–45 s while charging);
+  such a return is not a strike and is not recorded unless the band or the state was left,
+  and the next wait keeps the band around the last recorded reading.
+- The battery is removed or replaced: the wait fails with a stale tag and the batteries are
+  listed again. A battery with a known fingerprint continues its history; a new fingerprint
+  is a new battery ([0003](0003-storage.md)).
 - Suspend: callbacks report it before the machine sleeps. Waits are cancelled and the
   history gets a boundary; nothing is integrated across sleep. On resume the batteries are
   enumerated again.

@@ -37,13 +37,15 @@ One battery, BYD L24B3PK2, lithium polymer ("LiP").
 | Temperature | no (the driver rejects the query) |
 | Manufacture date | no (the driver rejects the query) |
 | Driver's own time estimate | yes |
-| Status wait | honoured: a wait for a capacity change returned after 54 s, when the remaining capacity dropped by 30 mWh; a wait with nothing changing ran to its timeout and returned the current status |
+| Status wait | honoured, with or without a timeout, and cancelled at once. The driver also ends a wait on any change of its own status, inside the band asked for or not: a capacity update (10–150 mWh), a new rate, a change of the charge flags. Those came 1–45 s apart; never sooner than 0.9 s with nothing changed |
 | Power schemes | Balanced (active) and one user scheme; all seven settings the profiles use read on AC and on battery |
 | Power notifications | AC/DC, percentage, battery saver and active scheme arrive at once after subscribing |
 | Waits on a second, overlapped handle | cancel within milliseconds |
 
 Plugged in at 98%, the driver reported AC online, not charging, discharging at 0.6–2.8 W,
-and Windows reported not charging. The app must show this as "Plugged in, not charging"
+and Windows reported not charging. Plugged in at 57% under load, the flags switched between
+charging (up to 39 W), discharging (up to 9 W) and neither, every 2–45 s, without the
+adapter being touched. The app must show this as "Plugged in, not charging"
 and must not treat the discharge rate as the laptop's draw from the wall.
 
 The full-charge capacity is 102% of the designed one: the case where health is shown as

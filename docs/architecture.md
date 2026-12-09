@@ -15,6 +15,9 @@ change, so a laptop that sits on AC with a full battery wakes it not at all
 | Crate | Owns | Depends on |
 |---|---|---|
 | `litebrisk-battery` | The window, the views, the tray. Thin: it wires library crates to views. | everything below, `gpui` |
+| `collector` | When to read the batteries, the snapshot the window shows, what goes into the history. | `domain`, `platform`, `store` |
+| `store` | The data folder, its lock and the history database. | `domain`, `rusqlite` |
+| `domain` | Readings, charge state, health, battery identity. No I/O. | nothing |
 | `platform` | Windows API calls: batteries, power state, schemes and notifications, the tray icon, process facts. All `unsafe` code. | `windows` |
 | `xtask` | Project tasks: budget, layering, notices. Not shipped. | `platform` |
 
@@ -22,9 +25,6 @@ Planned, each added with its first real use:
 
 | Crate | Owns |
 |---|---|
-| `domain` | Units, readings and their quality, health, sessions. No I/O, no workspace dependencies. |
-| `collector` | When to read the battery, and the snapshot the UI shows. |
-| `store` | SQLite, migrations, retention and the data folder. |
 | `analytics` | Smoothing, the runtime forecast, sessions, diagnostics. |
 | `power` | Power schemes: presets, the diff, applying, reading back, undo. |
 | `reports` | `powercfg` battery and sleep reports: running it and reading the XML. |
@@ -42,6 +42,7 @@ The reasoning behind the design is in [adr](adr):
 - [0001](adr/0001-ui-stack.md) UI on GPUI, no component library
 - [0002](adr/0002-collection.md) Collecting battery readings: driver waits, power
   callbacks, polling only while visible
+- [0003](adr/0003-storage.md) One data folder, one SQLite database
 
 What the battery drivers of tested machines report, and what the app shows when a value is
 missing: [capabilities.md](capabilities.md).
