@@ -40,3 +40,6 @@ Planned, each added with its first real use:
 The reasoning behind the design is in [adr](adr):
 
 - [0001](adr/0001-ui-stack.md) UI on GPUI, no component library
+
+What the battery drivers of tested machines report, and what the app shows when a value is
+missing: [capabilities.md](capabilities.md).
