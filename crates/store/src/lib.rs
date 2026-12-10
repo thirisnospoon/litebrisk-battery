@@ -3,10 +3,12 @@
 mod db;
 mod folder;
 mod lock;
+mod log;
 
 pub use db::{Batch, Db, DbError, Registered, StoredBattery};
 pub use folder::{DataFolder, Environment, FolderError, Source};
 pub use lock::{FolderLock, LockError};
+pub use log::{Level, Log};
 
 #[cfg(test)]
 pub(crate) mod test_dir {

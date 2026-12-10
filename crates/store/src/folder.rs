@@ -137,6 +137,10 @@ impl DataFolder {
     pub fn database_file(&self) -> PathBuf {
         self.root.join("history.sqlite3")
     }
+
+    pub fn logs_dir(&self) -> PathBuf {
+        self.root.join("logs")
+    }
 }
 
 /// The path in the pointer file, or `None` when there is no pointer.

@@ -42,6 +42,17 @@ pub enum DbError {
 }
 
 impl DbError {
+    /// A short name for the kind of failure, for the log: no paths, no messages.
+    pub fn class(&self) -> &'static str {
+        match self {
+            Self::Open { .. } => "open",
+            Self::Damaged { .. } => "damaged",
+            Self::NewerSchema { .. } => "newer-schema",
+            Self::Sqlite(_) => "sqlite",
+            Self::Stopped => "stopped",
+        }
+    }
+
     /// The data itself is what the database refused, so writing it again will fail again.
     pub fn is_refused_data(&self) -> bool {
         matches!(
