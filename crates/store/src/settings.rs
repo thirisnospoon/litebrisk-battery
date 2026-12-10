@@ -19,6 +19,9 @@ pub struct Settings {
     /// A notification when a program keeps the laptop busy on battery
     /// (docs/adr/0004-app-usage.md).
     pub busy_notifications: bool,
+    /// The level battery saver had before the switch turned it on for all of the time on
+    /// battery, put back when it is turned off (docs/adr/0007-battery-saver.md).
+    pub saver_level: Option<u32>,
     /// Keys this version does not know, kept so that saving does not drop what a newer
     /// version wrote.
     #[serde(flatten)]
@@ -30,6 +33,7 @@ impl Default for Settings {
         Self {
             keep_in_tray: true,
             busy_notifications: true,
+            saver_level: None,
             other: serde_json::Map::new(),
         }
     }
