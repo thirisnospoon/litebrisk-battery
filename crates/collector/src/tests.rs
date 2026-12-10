@@ -292,9 +292,13 @@ fn while_visible_it_polls_but_keeps_only_changes() {
     run.collector().set_visible(true);
     run.seen
         .until("a poll", |s| s.batteries[0].latest.trigger == Trigger::Poll);
+    // Polls keep coming; how fast depends on the system timer and the load.
     let polls_before = run.seen.count();
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(run.seen.count() > polls_before + 3, "polling stopped");
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while run.seen.count() <= polls_before + 3 {
+        assert!(std::time::Instant::now() < deadline, "polling stopped");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 
     run.world.update(|s| {
         let status = &mut s.batteries[0].status;
@@ -411,6 +415,15 @@ fn a_driver_that_wakes_on_every_change_is_not_taken_for_a_broken_one() {
     let mut battery = FakeBattery::new("1");
     battery.wakes_on_any_change = true;
     let mut run = Run::start(vec![battery], quick());
+    // A change made before the watch's first wait would be its starting point, not a wake.
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while run.world.waits() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the watch never waited"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     // Changes inside the 305 mWh band, slower than a spinning driver, each waking the watch.
     for (i, capacity) in [49_950, 49_900, 49_850, 49_800].into_iter().enumerate() {
         run.world.update(|s| {
