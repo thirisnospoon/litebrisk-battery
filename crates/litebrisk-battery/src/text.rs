@@ -67,9 +67,9 @@ pub(crate) const FULL_CHARGE: &str = "Full-charge capacity";
 pub(crate) const CYCLES: &str = "Charge cycles";
 pub(crate) const CHEMISTRY: &str = "Chemistry";
 pub(crate) const MANUFACTURER: &str = "Manufacturer";
-pub(crate) const ABOVE_DESIGN: &str = "Holds a little more than it was designed to. \
-     Batteries measure their capacity within a few percent, so this means no measurable \
-     wear.";
+pub(crate) const ABOVE_DESIGN: &str = "The battery reports a little more than its design \
+     capacity. Batteries measure their capacity within a few percent, so this means no \
+     measurable wear.";
 pub(crate) const HEALTH_RELATIVE: &str = "The battery reports relative units, so its health \
      cannot be worked out.";
 pub(crate) const HEALTH_MISSING: &str = "The battery does not report its design or \
@@ -92,25 +92,20 @@ pub(crate) const BUSY_HINT: &str = "On battery that shortens the time left.";
 pub(crate) const DONT_NOTIFY: &str = "Don't notify";
 pub(crate) const NOTIFY_AGAIN: &str = "Notify again";
 pub(crate) const TRAY_OPEN: &str = "Open";
-pub(crate) const POWER_MODE: &str = "Power mode";
+pub(crate) const POWER_SECTION: &str = "Power mode and battery saver";
+pub(crate) const PLUGGED_IN: &str = "Plugged in";
+pub(crate) const NOW: &str = "Now";
+pub(crate) const LENOVO_MODE: &str = "Lenovo mode";
+pub(crate) const LENOVO_NOTE: &str = "The mode Fn+Q switches, set in the laptop's firmware. \
+     Lenovo's own software may switch it back.";
 pub(crate) const LAST_DAY: &str = "Last 24 hours";
 pub(crate) const PLUGGED_IN_LEGEND: &str = "Plugged in";
 pub(crate) const CHART_EMPTY: &str = "The chart fills in as readings are kept.";
 pub(crate) const CHART_START: &str = "24 h ago";
 pub(crate) const CHART_MIDDLE: &str = "12 h ago";
 pub(crate) const CHART_END: &str = "Now";
-pub(crate) fn capacity_bar_note(permille: u32) -> &'static str {
-    if permille > 1_000 {
-        "The mark is the design capacity; the bar is what the battery holds when full today."
-    } else {
-        "The bar is the design capacity; the fill is what the battery holds when full today."
-    }
-}
-pub(crate) const MODE_ON_BATTERY: &str = "Used on battery. Windows keeps another mode for \
-     when the laptop is plugged in.";
-pub(crate) const MODE_ON_AC: &str = "Used while plugged in. Windows keeps another mode for \
-     battery power.";
-pub(crate) const MODE_SOURCE_UNKNOWN: &str = "Used for the power source in use now.";
+pub(crate) const CAPACITY_BAR_NOTE: &str =
+    "The bar is the design capacity; the fill is what the battery holds when full today.";
 pub(crate) const MODE_READ_ONLY: &str = "The power mode cannot be changed from here: the \
      active power plan has no power mode, or this version of Windows does not allow it.";
 pub(crate) const OPEN_POWER_SETTINGS: &str = "Open power settings";
@@ -139,8 +134,52 @@ pub(crate) fn mode_did_not_hold(
     }
 }
 
-pub(crate) fn mode_changed_from(previous: platform::mode::PowerMode) -> String {
-    format!("Changed from {}.", power_mode(previous))
+pub(crate) fn mode_changed_from(
+    source: platform::mode::Source,
+    previous: platform::mode::PowerMode,
+) -> String {
+    format!(
+        "{}: changed from {}.",
+        self::source(source),
+        power_mode(previous)
+    )
+}
+
+pub(crate) fn source(source: platform::mode::Source) -> &'static str {
+    match source {
+        platform::mode::Source::PluggedIn => PLUGGED_IN,
+        platform::mode::Source::OnBattery => ON_BATTERY,
+    }
+}
+
+pub(crate) fn lenovo_mode(mode: platform::lenovo::LenovoMode) -> &'static str {
+    use platform::lenovo::LenovoMode;
+    match mode {
+        LenovoMode::IntelligentCooling => "Intelligent cooling",
+        LenovoMode::BatterySaving => "Battery saving",
+        LenovoMode::ExtremePerformance => "Extreme performance",
+    }
+}
+
+pub(crate) fn lenovo_did_not_hold(asked: platform::lenovo::LenovoMode) -> String {
+    format!("{} was not applied.", lenovo_mode(asked))
+}
+
+pub(crate) fn saver_note(level: u32) -> String {
+    if level >= platform::saver::ALWAYS {
+        "On whenever the laptop runs on battery. Plugged in, Windows keeps it off.".to_owned()
+    } else {
+        format!(
+            "Turns on by itself at {level}%. On keeps it on whenever the laptop runs on battery."
+        )
+    }
+}
+
+pub(crate) fn saver_did_not_hold(level: Option<u32>) -> String {
+    match level {
+        Some(level) => format!("Battery saver was not changed: Windows kept {level}%."),
+        None => "Battery saver was not changed.".to_owned(),
+    }
 }
 pub(crate) const SETTINGS: &str = "Settings";
 pub(crate) const KEEP_IN_TRAY: &str = "Keep running in the notification area when closed";

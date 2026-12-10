@@ -62,12 +62,19 @@ services.
 ## What it does today
 
 - Overview: the charge in percent and watt-hours, whether the battery is charging, the
-  power going in or out, the power source and battery saver, and a chart of the charge
+  power going in or out and the power source, and a chart of the charge
   over the last 24 hours with the time plugged in shaded. Gaps where the laptop slept stay
   gaps; we do not draw a line through readings nobody took.
-- The Windows 11 power mode (Best power efficiency, Balanced, Best performance) for the
-  power source in use, switched from Overview, read back after the change, with Undo.
-  The same switch Windows has in Settings, one click closer.
+- The Windows 11 power mode (Best power efficiency, Balanced, Best performance), one for
+  plugged in and one for battery, read back after the change, with Undo. The same lists
+  Windows has in Settings, one click closer.
+- On Lenovo IdeaPad, Yoga and Slim laptops, the mode Fn+Q switches, for when the
+  keyboard in front of you has no Fn key. It goes through Lenovo's own driver, and the
+  row only appears where that driver answers. Lenovo Vantage may switch it back; we let
+  it.
+- Battery saver on or off. Windows has no switch for it that other programs may use, so
+  on means the level at which it turns on by itself goes to 100%, and off puts the old
+  level back. The page says so.
 - Health: the battery's full-charge capacity against its design capacity, drawn as a bar,
   wear, charge cycles, chemistry and manufacturer, for each battery in the machine.
 - Programs on battery: which programs did the processor and graphics work while the

@@ -14,7 +14,8 @@ use gpui::{
     RenderImage, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, img,
     prelude::FluentBuilder, px,
 };
-use platform::mode::{ModeWatch, PowerMode};
+use platform::lenovo::{ItsWatch, LenovoMode};
+use platform::mode::{ModeWatch, Modes, PowerMode, Source};
 use platform::tray::{MenuItem, Tray, TrayEvent};
 use platform::window::VisibilityWatch;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -62,17 +63,6 @@ impl Place {
             Place::Profiles => text::PROFILES,
             Place::Diagnostics => text::DIAGNOSTICS,
             Place::Settings => text::SETTINGS,
-        }
-    }
-
-    fn shortcut(self) -> &'static str {
-        match self {
-            Place::Overview => "Ctrl+1",
-            Place::Health => "Ctrl+2",
-            Place::History => "Ctrl+3",
-            Place::Profiles => "Ctrl+4",
-            Place::Diagnostics => "Ctrl+5",
-            Place::Settings => "Ctrl+,",
         }
     }
 }
@@ -130,7 +120,8 @@ pub(crate) struct Shell {
     settings_writer: Arc<SettingsWriter>,
     /// Counts settings changes, so an older save never replaces a newer one.
     settings_changes: u64,
-    power_mode: ModeState,
+    power: PowerState,
+    saver_on: Option<bool>,
     on_ac: Option<bool>,
     /// Whether the window can be seen; pages ask the database only then.
     shown: Rc<Cell<bool>>,
@@ -139,6 +130,7 @@ pub(crate) struct Shell {
     charge_asked: u64,
     charge_at: Option<Instant>,
     _mode_watch: Option<ModeWatch>,
+    _its_watch: Option<ItsWatch>,
     _visibility: Option<VisibilityWatch>,
     _appearance: Subscription,
     _lock: store::FolderLock,
@@ -246,6 +238,12 @@ impl Shell {
             .detach();
         }
         let (mode_events, mut mode_inbox) = futures::channel::mpsc::unbounded();
+        let its_events = mode_events.clone();
+        // Lenovo's ITS service writes its key on Fn+Q; absent on other laptops.
+        let its_watch = ItsWatch::start(move || {
+            let _ = its_events.unbounded_send(());
+        })
+        .ok();
         let mode_watch = ModeWatch::start(move |_| {
             let _ = mode_events.unbounded_send(());
         })
@@ -253,7 +251,7 @@ impl Shell {
         .ok();
         cx.spawn(async move |this, cx| {
             while futures::StreamExt::next(&mut mode_inbox).await.is_some() {
-                if this.update(cx, |this, cx| this.read_mode(cx)).is_err() {
+                if this.update(cx, |this, cx| this.read_power(cx)).is_err() {
                     break;
                 }
             }
@@ -290,13 +288,15 @@ impl Shell {
             settings_problem,
             settings_writer: Arc::new(SettingsWriter::new(settings_file)),
             settings_changes: 0,
-            power_mode: ModeState::default(),
+            power: PowerState::default(),
+            saver_on: None,
             on_ac: None,
             charge: None,
             charge_asked: 0,
             shown,
             charge_at: None,
             _mode_watch: mode_watch,
+            _its_watch: its_watch,
             _visibility: visibility,
             _appearance: appearance,
             _lock: lock,
@@ -438,8 +438,13 @@ impl Shell {
         let notices = model::notices(Some(snapshot));
         let busy = apps::busy(&snapshot.heavy);
         self.notify_busy(snapshot, cx);
-        if snapshot.on_ac != self.on_ac {
+        if snapshot.on_ac != self.on_ac || snapshot.battery_saver != self.saver_on {
+            let source_changed = snapshot.on_ac != self.on_ac;
             self.on_ac = snapshot.on_ac;
+            self.saver_on = snapshot.battery_saver;
+            if source_changed {
+                self.read_power(cx);
+            }
             cx.notify();
         }
         let tooltip = match &model {
@@ -584,7 +589,6 @@ impl Shell {
                 nav_item(
                     place.label(),
                     place.label(),
-                    place.shortcut(),
                     self.place == place,
                     t,
                     cx.listener(move |this, _, _, cx| this.go(place, cx)),
@@ -594,7 +598,6 @@ impl Shell {
             .child(nav_item(
                 text::SETTINGS,
                 text::SETTINGS,
-                Place::Settings.shortcut(),
                 self.place == Place::Settings,
                 t,
                 cx.listener(|this, _, _, cx| this.go(Place::Settings, cx)),
@@ -613,7 +616,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .child(overview_page(t, overview, self.charge_section()))
-                .child(self.mode_section(cx))
+                .child(self.power_section(cx))
                 .into_any_element(),
             (Place::Health, Model::Ready { health, .. }) => health_page(t, health),
         };
@@ -856,31 +859,58 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Reads the power mode off the window's thread; the answer replaces what is shown.
-    fn read_mode(&mut self, cx: &mut Context<Self>) {
-        self.power_mode.asked += 1;
-        let asked = self.power_mode.asked;
+    fn in_use(&self) -> Option<Source> {
+        self.on_ac.map(|ac| {
+            if ac {
+                Source::PluggedIn
+            } else {
+                Source::OnBattery
+            }
+        })
+    }
+
+    /// Reads the power modes and the battery saver level off the window's thread; the answer
+    /// replaces what is shown.
+    fn read_power(&mut self, cx: &mut Context<Self>) {
+        self.power.asked += 1;
+        let asked = self.power.asked;
+        let in_use = self.in_use();
         let read = cx.background_executor().spawn(async move {
-            (
-                platform::mode::current().ok().flatten(),
-                platform::mode::can_change(),
-            )
+            Reading {
+                modes: platform::mode::read(in_use).ok(),
+                per_source: platform::mode::per_source(),
+                can_change: platform::mode::can_change(),
+                saver_level: platform::saver::level().ok(),
+                lenovo: platform::lenovo::available()
+                    .then(|| platform::lenovo::mode().ok().flatten()),
+            }
         });
         cx.spawn(async move |this, cx| {
-            let (mode, can_change) = read.await;
+            let reading = read.await;
             let _ = this.update(cx, |this, cx| {
-                let state = &mut this.power_mode;
+                let state = &mut this.power;
                 if state.asked != asked {
                     return;
                 }
-                if state.mode != mode || state.can_change != can_change {
-                    // A change from elsewhere ends what Undo and the readback refer to.
-                    if state.mode.is_some() && state.pending.is_none() {
-                        state.previous = None;
-                        state.did_not_hold = None;
-                    }
-                    state.mode = mode;
-                    state.can_change = can_change;
+                let modes = reading.modes.unwrap_or_default();
+                // A change from elsewhere ends what Undo and the last message refer to.
+                if state.read && !state.pending && modes != state.modes {
+                    state.previous = None;
+                    state.problem = None;
+                }
+                let changed = !state.read
+                    || modes != state.modes
+                    || reading.per_source != state.per_source
+                    || reading.can_change != state.can_change
+                    || reading.saver_level != state.saver_level
+                    || reading.lenovo != state.lenovo;
+                state.read = true;
+                state.modes = modes;
+                state.per_source = reading.per_source;
+                state.can_change = reading.can_change;
+                state.saver_level = reading.saver_level;
+                state.lenovo = reading.lenovo;
+                if changed {
                     cx.notify();
                 }
             });
@@ -888,53 +918,49 @@ impl Shell {
         .detach();
     }
 
-    /// Sets the power mode and reads it back (docs/adr/0006-power-mode.md).
-    fn choose_mode(&mut self, mode: PowerMode, undo: bool, cx: &mut Context<Self>) {
-        let state = &mut self.power_mode;
-        if state.mode == Some(mode) || state.pending.is_some() {
+    /// Sets the power mode of one source and reads it back (docs/adr/0006-power-mode.md).
+    fn choose_mode(&mut self, source: Source, mode: PowerMode, undo: bool, cx: &mut Context<Self>) {
+        let in_use = self.in_use();
+        let state = &mut self.power;
+        if state.pending || state.modes.get(source) == Some(mode) {
             return;
         }
-        let before = state.mode;
-        state.pending = Some(mode);
+        let before = state.modes.get(source);
+        state.pending = true;
         state.asked += 1;
         let asked = state.asked;
         let written = cx.background_executor().spawn(async move {
-            platform::mode::set(mode)?;
-            platform::mode::current()
+            platform::mode::set(source, mode, in_use)?;
+            platform::mode::read(in_use)
         });
         cx.spawn(async move |this, cx| {
             let result = written.await;
             let _ = this.update(cx, |this, cx| {
-                let state = &mut this.power_mode;
-                state.pending = None;
-                match result {
+                let state = &mut this.power;
+                state.pending = false;
+                let held = match &result {
                     Ok(now) => {
                         if state.asked == asked {
-                            state.mode = now;
+                            state.modes = *now;
                         }
-                        state.did_not_hold = (now != Some(mode)).then_some(mode);
-                        state.previous = if undo || now != Some(mode) {
-                            None
-                        } else {
-                            before
-                        };
-                        this.log.write(
-                            Level::Info,
-                            if now == Some(mode) {
-                                "power mode: changed"
-                            } else {
-                                "power mode: change did not hold"
-                            },
-                        );
+                        now.get(source) == Some(mode)
                     }
-                    Err(e) => {
-                        state.did_not_hold = Some(mode);
-                        this.log.write(
-                            Level::Warn,
-                            &format!("power mode: set failed ({:?})", e.kind()),
-                        );
-                    }
-                }
+                    Err(_) => false,
+                };
+                let kept = result.as_ref().ok().and_then(|now| now.get(source));
+                state.problem = (!held).then(|| text::mode_did_not_hold(mode, kept));
+                state.previous = (held && !undo)
+                    .then_some(before)
+                    .flatten()
+                    .map(|b| (source, b));
+                this.log.write(
+                    if held { Level::Info } else { Level::Warn },
+                    match &result {
+                        Ok(_) if held => "power mode: changed",
+                        Ok(_) => "power mode: change did not hold",
+                        Err(_) => "power mode: set failed",
+                    },
+                );
                 cx.notify();
             });
         })
@@ -942,82 +968,248 @@ impl Shell {
         cx.notify();
     }
 
-    fn mode_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = &self.theme;
-        let state = &self.power_mode;
-        let Some(current) = state.mode else {
-            return div().into_any_element();
+    /// Turns battery saver on whenever the laptop runs on battery, or back to the level it
+    /// had (docs/adr/0007-battery-saver.md).
+    fn set_saver(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(level) = self.power.saver_level else {
+            return;
         };
-        let buttons = div()
-            .flex()
-            .gap(px(4.))
-            .children(PowerMode::ALL.into_iter().map(|m| {
-                let label = text::power_mode(m);
-                if state.can_change {
-                    choice(
-                        label,
-                        label,
-                        current == m,
-                        t,
-                        cx.listener(move |this, _, _, cx| this.choose_mode(m, false, cx)),
-                    )
-                } else {
-                    choice(label, label, current == m, t, |_, _, _| {})
+        if self.power.pending || (level == platform::saver::ALWAYS) == on {
+            return;
+        }
+        let target = if on {
+            self.change_settings(|s| s.saver_level = Some(level), cx);
+            platform::saver::ALWAYS
+        } else {
+            self.settings
+                .saver_level
+                .filter(|l| *l < platform::saver::ALWAYS)
+                .unwrap_or(platform::saver::DEFAULT)
+        };
+        let state = &mut self.power;
+        state.pending = true;
+        state.asked += 1;
+        let written = cx.background_executor().spawn(async move {
+            platform::saver::set_level(target)?;
+            platform::saver::level()
+        });
+        cx.spawn(async move |this, cx| {
+            let result = written.await;
+            let _ = this.update(cx, |this, cx| {
+                let state = &mut this.power;
+                state.pending = false;
+                if let Ok(now) = result {
+                    state.saver_level = Some(now);
                 }
-            }));
-        let source = match self.on_ac {
-            Some(true) => text::MODE_ON_AC,
-            Some(false) => text::MODE_ON_BATTERY,
-            None => text::MODE_SOURCE_UNKNOWN,
+                let held = matches!(result, Ok(now) if now == target);
+                state.problem = (!held).then(|| text::saver_did_not_hold(state.saver_level));
+                this.log.write(
+                    if held { Level::Info } else { Level::Warn },
+                    if held {
+                        "battery saver: level changed"
+                    } else {
+                        "battery saver: change did not hold"
+                    },
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Sets the Lenovo mode through Lenovo's driver and reads it back
+    /// (docs/adr/0008-lenovo-mode.md).
+    fn choose_lenovo(&mut self, mode: LenovoMode, cx: &mut Context<Self>) {
+        let state = &mut self.power;
+        if state.pending || state.lenovo == Some(Some(mode)) {
+            return;
+        }
+        state.pending = true;
+        state.asked += 1;
+        let written = cx.background_executor().spawn(async move {
+            platform::lenovo::set(mode)?;
+            platform::lenovo::mode()
+        });
+        cx.spawn(async move |this, cx| {
+            let result = written.await;
+            let _ = this.update(cx, |this, cx| {
+                let state = &mut this.power;
+                state.pending = false;
+                if let Ok(now) = &result {
+                    state.lenovo = Some(*now);
+                }
+                let held = matches!(&result, Ok(Some(now)) if *now == mode);
+                state.problem = (!held).then(|| text::lenovo_did_not_hold(mode));
+                this.log.write(
+                    if held { Level::Info } else { Level::Warn },
+                    if held {
+                        "lenovo mode: changed"
+                    } else {
+                        "lenovo mode: change did not hold"
+                    },
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn power_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = &self.theme;
+        let state = &self.power;
+        if !state.read {
+            return div().into_any_element();
+        }
+        let in_use = self.in_use();
+        let sources: Vec<Source> = if state.per_source {
+            Source::ALL.to_vec()
+        } else {
+            in_use.into_iter().collect()
         };
-        div()
-            .pt(px(24.))
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(text::POWER_MODE),
-                    )
-                    .child(buttons),
-            )
-            .child(secondary(t, source))
-            .when_some(state.did_not_hold, |d, m| {
-                d.child(problem(t, text::mode_did_not_hold(m, state.mode)))
-            })
-            .when_some(state.previous, |d, previous| {
-                d.child(
+        let line = |label: &'static str, now: Option<&'static str>, control: AnyElement| {
+            div()
+                .py(px(8.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .border_b_1()
+                .border_color(t.divider)
+                .child(
                     div()
                         .flex()
                         .items_center()
+                        .gap(px(8.))
+                        .child(label)
+                        .when_some(now, |d, now| d.child(badge(t, now))),
+                )
+                .child(control)
+        };
+        let mut section = div().pt(px(24.)).flex().flex_col().child(
+            div()
+                .pb(px(4.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(text::POWER_SECTION),
+        );
+        for source in sources {
+            let current = state.modes.get(source);
+            let buttons =
+                div()
+                    .flex()
+                    .gap(px(4.))
+                    .children(PowerMode::ALL.into_iter().enumerate().map(|(i, m)| {
+                        let id = (text::source(source), i);
+                        let selected = current == Some(m);
+                        if state.can_change {
+                            choice(
+                                id,
+                                text::power_mode(m),
+                                selected,
+                                t,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.choose_mode(source, m, false, cx)
+                                }),
+                            )
+                        } else {
+                            choice(id, text::power_mode(m), selected, t, |_, _, _| {})
+                        }
+                    }));
+            section = section.child(line(
+                text::source(source),
+                (in_use == Some(source)).then_some(text::NOW),
+                buttons.into_any_element(),
+            ));
+        }
+        if let Some(current) = state.lenovo {
+            let buttons =
+                div()
+                    .flex()
+                    .gap(px(4.))
+                    .children(LenovoMode::ALL.into_iter().enumerate().map(|(i, m)| {
+                        choice(
+                            ("lenovo", i),
+                            text::lenovo_mode(m),
+                            current == Some(m),
+                            t,
+                            cx.listener(move |this, _, _, cx| this.choose_lenovo(m, cx)),
+                        )
+                    }));
+            section = section
+                .child(line(text::LENOVO_MODE, None, buttons.into_any_element()))
+                .child(
+                    div()
+                        .pt(px(6.))
+                        .pb(px(4.))
+                        .child(secondary(t, text::LENOVO_NOTE)),
+                );
+        }
+        if let Some(level) = state.saver_level {
+            let always = level == platform::saver::ALWAYS;
+            let saver_now = match self.saver_on {
+                Some(true) => Some(text::ON),
+                Some(false) => Some(text::OFF),
+                None => None,
+            };
+            let buttons = div()
+                .flex()
+                .gap(px(4.))
+                .child(choice(
+                    "saver-off",
+                    text::OFF,
+                    !always,
+                    t,
+                    cx.listener(|this, _, _, cx| this.set_saver(false, cx)),
+                ))
+                .child(choice(
+                    "saver-on",
+                    text::ON,
+                    always,
+                    t,
+                    cx.listener(|this, _, _, cx| this.set_saver(true, cx)),
+                ));
+            section = section
+                .child(line(text::SAVER, saver_now, buttons.into_any_element()))
+                .child(
+                    div()
+                        .pt(px(6.))
+                        .child(secondary(t, text::saver_note(level))),
+                );
+        }
+        section = section
+            .when_some(state.problem.clone(), |d, message| {
+                d.child(div().pt(px(8.)).child(problem(t, message)))
+            })
+            .when_some(state.previous, |d, (source, previous)| {
+                d.child(
+                    div()
+                        .pt(px(8.))
+                        .flex()
+                        .items_center()
                         .gap(px(12.))
-                        .child(secondary(t, text::mode_changed_from(previous)))
+                        .child(secondary(t, text::mode_changed_from(source, previous)))
                         .child(choice(
                             "mode-undo",
                             text::UNDO,
                             false,
                             t,
-                            cx.listener(move |this, _, _, cx| this.choose_mode(previous, true, cx)),
+                            cx.listener(move |this, _, _, cx| {
+                                this.choose_mode(source, previous, true, cx)
+                            }),
                         )),
                 )
             })
             .when(!state.can_change, |d| {
-                d.child(secondary(t, text::MODE_READ_ONLY))
-                    .child(div().flex().child(choice(
+                d.child(div().pt(px(8.)).child(secondary(t, text::MODE_READ_ONLY)))
+                    .child(div().pt(px(4.)).flex().child(choice(
                         "mode-settings",
                         text::OPEN_POWER_SETTINGS,
                         false,
                         t,
                         |_, _, cx| cx.open_url(WINDOWS_POWER_SETTINGS),
                     )))
-            })
-            .into_any_element()
+            });
+        section.into_any_element()
     }
 
     fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
@@ -1108,19 +1300,35 @@ const MENU_EXIT: u32 = 2;
 /// A program is the subject of a notification at most this often (docs/adr/0004-app-usage.md).
 const NOTIFY_AGAIN_AFTER: Duration = Duration::from_secs(3 * 3600);
 
-/// The Windows power mode as last read, and what the user did with it.
+/// The power modes and the battery saver level as last read, and what the user did with them.
 #[derive(Debug, Default)]
-struct ModeState {
-    mode: Option<PowerMode>,
+struct PowerState {
+    /// Nothing is shown until the first reading.
+    read: bool,
+    modes: Modes,
+    /// Windows keeps a mode for each source; otherwise only the one in use is known.
+    per_source: bool,
     can_change: bool,
-    /// A mode being written now.
-    pending: Option<PowerMode>,
-    /// The mode before the user's last change, for Undo.
-    previous: Option<PowerMode>,
-    /// A mode the user picked that Windows did not keep.
-    did_not_hold: Option<PowerMode>,
+    saver_level: Option<u32>,
+    /// `None` on machines without Lenovo's mode; `Some(None)` when its state is unknown.
+    lenovo: Option<Option<LenovoMode>>,
+    /// A change being written now.
+    pending: bool,
+    /// The mode of a source before the user's last change, for Undo.
+    previous: Option<(Source, PowerMode)>,
+    /// What went wrong with the last change.
+    problem: Option<String>,
     /// Counts reads, so an older answer never replaces a newer one.
     asked: u64,
+}
+
+#[derive(Debug)]
+struct Reading {
+    modes: Option<Modes>,
+    per_source: bool,
+    can_change: bool,
+    saver_level: Option<u32>,
+    lenovo: Option<Option<LenovoMode>>,
 }
 
 const WINDOWS_POWER_SETTINGS: &str = "ms-settings:powersleep";
@@ -1264,7 +1472,7 @@ fn health_page(t: &Theme, cards: &[HealthCard]) -> AnyElement {
                             .flex_col()
                             .gap(px(6.))
                             .child(capacity_bar(t, permille))
-                            .child(secondary(t, text::capacity_bar_note(permille))),
+                            .child(secondary(t, text::CAPACITY_BAR_NOTE)),
                     )
                 })
                 .when(!card.note.is_empty(), |d| {
@@ -1380,6 +1588,16 @@ impl Render for StartupError {
                 cx.listener(|_, _, _, cx| cx.quit()),
             )))
     }
+}
+
+/// A small label next to a row's name, such as which power source is in use.
+fn badge(t: &Theme, label: &'static str) -> gpui::Div {
+    div()
+        .px(px(6.))
+        .rounded(px(4.))
+        .bg(t.selected)
+        .text_size(px(12.))
+        .child(label)
 }
 
 #[cfg(test)]

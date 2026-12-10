@@ -205,10 +205,6 @@ fn overview(snapshot: &Snapshot) -> Overview {
                 text::SOURCE,
                 yes_no(snapshot.on_ac, text::AC, text::BATTERY),
             ),
-            row(
-                text::SAVER,
-                yes_no(snapshot.battery_saver, text::ON, text::OFF),
-            ),
         ],
     }
 }
@@ -239,7 +235,9 @@ fn health_card(battery: &BatteryView) -> HealthCard {
         _ => text::NOT_REPORTED.to_owned(),
     };
     let (health, note) = match battery.health {
-        Some(h) if h.above_design() => (Some(format::permille(h.permille())), text::ABOVE_DESIGN),
+        // A battery cannot be healthier than new: a reading above design is within the
+        // gauge's error, so it shows as 100% with a note.
+        Some(h) if h.above_design() => (Some("100%".to_owned()), text::ABOVE_DESIGN),
         Some(h) => (Some(format::permille(h.permille())), ""),
         None if facts.relative => (None, text::HEALTH_RELATIVE),
         None => (None, text::HEALTH_MISSING),
@@ -278,7 +276,7 @@ fn health_card(battery: &BatteryView) -> HealthCard {
     HealthCard {
         title: device_text(facts.device_name.as_deref())
             .unwrap_or_else(|| text::BATTERY.to_owned()),
-        capacity_permille: battery.health.map(|h| h.permille()),
+        capacity_permille: battery.health.map(|h| h.permille().min(1_000)),
         health,
         note,
         rows,
@@ -368,7 +366,8 @@ mod tests {
         assert_eq!(value(&overview.rows, text::SOURCE), "Battery");
         assert_eq!(health.len(), 1);
         assert_eq!(health[0].title, "L22B4PE0");
-        assert_eq!(health[0].health.as_deref(), Some("101.9%"));
+        assert_eq!(health[0].health.as_deref(), Some("100%"));
+        assert_eq!(health[0].capacity_permille, Some(1_000));
         assert_eq!(health[0].note, text::ABOVE_DESIGN);
         assert_eq!(value(&health[0].rows, text::CHEMISTRY), "Lithium polymer");
         assert_eq!(value(&health[0].rows, text::CYCLES), "215");
@@ -410,7 +409,6 @@ mod tests {
         assert_eq!(value(&overview.rows, text::ENERGY), text::UNKNOWN);
         assert_eq!(value(&overview.rows, text::POWER), text::UNKNOWN);
         assert_eq!(value(&overview.rows, text::SOURCE), text::UNKNOWN);
-        assert_eq!(value(&overview.rows, text::SAVER), text::UNKNOWN);
         assert_eq!(health[0].health, None);
         assert_eq!(health[0].note, text::HEALTH_MISSING);
         assert_eq!(value(&health[0].rows, text::CYCLES), text::NOT_REPORTED);

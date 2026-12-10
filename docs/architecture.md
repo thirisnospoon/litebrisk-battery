@@ -21,7 +21,7 @@ tray icon.
 | `collector` | When to read the batteries, the snapshot the window shows, what goes into the history. | `domain`, `platform`, `store` |
 | `store` | The data folder, its lock, settings, the log and the history database. | `domain`, `rusqlite`, `serde_json` |
 | `domain` | Readings, charge state, health, battery identity. No I/O. | nothing |
-| `platform` | Windows API calls: batteries, power state, schemes, the power mode and notifications, the tray icon and its notifications, process times, window helpers. All `unsafe` code. | `windows` |
+| `platform` | Windows API calls: batteries, power state, schemes, the power mode, the battery saver level, the Lenovo mode through Lenovo's driver and notifications, the tray icon and its notifications, process times, window helpers. All `unsafe` code. | `windows` |
 | `xtask` | Project tasks: budget, layering, notices. Not shipped. | `platform` |
 
 Planned, each added with its first real use:
@@ -49,8 +49,12 @@ The reasoning behind the design is in [adr](adr):
 - [0004](adr/0004-app-usage.md) Which programs use the battery: per-process times once a
   minute on battery, shares not watts, notifications
 - [0005](adr/0005-tray.md) Tray icon and closing to the tray
-- [0006](adr/0006-power-mode.md) The Windows 11 power mode: read, switched on a click,
-  read back, undone
+- [0006](adr/0006-power-mode.md) The Windows 11 power mode for each power source: read,
+  switched on a click, read back, undone
+- [0007](adr/0007-battery-saver.md) Battery saver on and off through the level at which it
+  turns on
+- [0008](adr/0008-lenovo-mode.md) The Lenovo mode Fn+Q switches, through Lenovo's energy
+  driver, on Lenovo laptops only
 
 What the battery drivers of tested machines report, and what the app shows when a value is
 missing: [capabilities.md](capabilities.md).

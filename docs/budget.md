@@ -17,6 +17,10 @@ Measured on the reference laptop: Lenovo 83HU, Ryzen 7 7735HS, Radeon 680M, 28 G
 usable, Windows 11, NVMe SSD, on AC. The app reads the battery, shows Overview, Health
 and the programs list in History, and has its tray icon.
 
+The laptop's Lenovo mode moves the start time: the figure above was taken in Extreme
+performance; in Battery saving the median is about 250 ms. Compare measurements taken in
+the same mode.
+
 ### CPU while the window is visible
 
 With the window visible the collector reads the battery every 2 s and the window redraws

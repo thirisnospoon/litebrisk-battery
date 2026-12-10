@@ -15,7 +15,6 @@ use crate::theme::Theme;
 pub(crate) fn nav_item(
     id: impl Into<ElementId>,
     label: &'static str,
-    shortcut: &'static str,
     selected: bool,
     theme: &Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -36,13 +35,7 @@ pub(crate) fn nav_item(
         .cursor_pointer()
         .text_size(px(14.))
         .on_click(on_click)
-        .child(div().flex_1().child(label))
-        .child(
-            div()
-                .text_size(px(12.))
-                .text_color(theme.text_muted)
-                .child(shortcut),
-        );
+        .child(label);
     if selected {
         row.bg(theme.selected).font_weight(FontWeight::SEMIBOLD)
     } else {
@@ -278,39 +271,16 @@ pub(crate) fn battery_gauge(theme: &Theme, percent: Option<u32>, charging: bool)
 }
 
 /// The battery's full-charge capacity against its design capacity: the track is the design
-/// capacity, the fill what is left of it. Above design, the track is full and a mark shows
-/// where the design capacity ends.
+/// capacity, the fill what is left of it, at most all of it.
 pub(crate) fn capacity_bar(theme: &Theme, permille: u32) -> Div {
     const WIDTH: f32 = 360.;
-    let above = permille > 1_000;
-    let filled = if above {
-        WIDTH
-    } else {
-        WIDTH * permille as f32 / 1_000.
-    };
-    let design_at = if above {
-        WIDTH * 1_000. / permille as f32
-    } else {
-        WIDTH
-    };
+    let filled = WIDTH * permille.min(1_000) as f32 / 1_000.;
     div()
-        .relative()
         .w(px(WIDTH))
         .h(px(12.))
         .rounded(px(6.))
         .bg(theme.selected)
         .child(div().h_full().w(px(filled)).rounded(px(6.)).bg(theme.fill))
-        .when(above, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .top(px(-3.))
-                    .left(px(design_at - 1.))
-                    .w(px(2.))
-                    .h(px(18.))
-                    .bg(theme.text),
-            )
-        })
 }
 
 /// The charge over the last day: a line with the area under it, the time plugged in shaded
