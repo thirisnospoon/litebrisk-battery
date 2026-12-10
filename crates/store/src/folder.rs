@@ -112,6 +112,29 @@ impl DataFolder {
         Self::create(profile.join(FOLDER_NAME), Source::Default)
     }
 
+    /// Where the data folder is, found as `resolve` finds it but without creating anything:
+    /// for the uninstaller, which says where the data stays and may delete it. Also the
+    /// pointer file left by a move, when there is one.
+    pub fn locate(env: &Environment) -> Option<(PathBuf, Option<PathBuf>)> {
+        if let Some(dir) = &env.override_dir {
+            return dir.is_absolute().then(|| (dir.clone(), None));
+        }
+        if let Some(exe_dir) = &env.exe_dir
+            && exe_dir.join(PORTABLE_MARKER).is_file()
+        {
+            return Some((exe_dir.join(FOLDER_NAME), None));
+        }
+        if let Some(local) = &env.local_app_data {
+            let pointer = local.join(FOLDER_NAME).join(POINTER_FILE);
+            if let Ok(Some(path)) = read_pointer(&pointer) {
+                return Some((path, Some(pointer)));
+            }
+        }
+        env.user_profile
+            .as_ref()
+            .map(|profile| (profile.join(FOLDER_NAME), None))
+    }
+
     fn create(root: PathBuf, source: Source) -> Result<Self, FolderError> {
         match fs::metadata(&root) {
             Ok(meta) if meta.is_dir() => {}
@@ -207,6 +230,26 @@ mod tests {
         assert_eq!(folder.source(), Source::Default);
         assert_eq!(folder.root(), env.user_profile.unwrap().join(FOLDER_NAME));
         assert!(folder.root().is_dir());
+    }
+
+    #[test]
+    fn locating_creates_nothing_and_finds_a_moved_folder() {
+        let dir = TestDir::new();
+        let env = env(&dir);
+        let default = env.user_profile.clone().unwrap().join(FOLDER_NAME);
+        assert_eq!(DataFolder::locate(&env), Some((default.clone(), None)));
+        assert!(!default.exists());
+
+        let moved = dir.path().join("elsewhere");
+        fs::create_dir_all(&moved).unwrap();
+        write_pointer(&env, moved.to_str().unwrap());
+        let pointer = env
+            .local_app_data
+            .clone()
+            .unwrap()
+            .join(FOLDER_NAME)
+            .join(POINTER_FILE);
+        assert_eq!(DataFolder::locate(&env), Some((moved, Some(pointer))));
     }
 
     #[test]

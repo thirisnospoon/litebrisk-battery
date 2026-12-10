@@ -22,6 +22,11 @@ pub struct Settings {
     /// The level battery saver had before the switch turned it on for all of the time on
     /// battery, put back when it is turned off (docs/adr/0007-battery-saver.md).
     pub saver_level: Option<u32>,
+    /// Once a day, ask GitHub whether a newer version is out (docs/adr/0010-updates.md).
+    /// Off until the user turns it on.
+    pub check_updates: bool,
+    /// When the last check was made, in seconds since 1970.
+    pub update_checked_at: Option<i64>,
     /// Keys this version does not know, kept so that saving does not drop what a newer
     /// version wrote.
     #[serde(flatten)]
@@ -34,6 +39,8 @@ impl Default for Settings {
             keep_in_tray: true,
             busy_notifications: true,
             saver_level: None,
+            check_updates: false,
+            update_checked_at: None,
             other: serde_json::Map::new(),
         }
     }
