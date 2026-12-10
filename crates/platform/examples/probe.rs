@@ -86,6 +86,11 @@ fn main() {
             println!("  {setting:?}: {:?}", power::read(&active, setting));
         }
     }
+    println!(
+        "power mode: {:?}, can change: {}",
+        platform::mode::current(),
+        platform::mode::can_change()
+    );
 }
 
 fn presence(value: &Result<Option<String>, battery::Error>) -> &'static str {
