@@ -140,6 +140,32 @@ unsafe extern "system" fn subclass_proc(
     result
 }
 
+/// Hides a top-level window, as when it is closed to the notification area.
+pub fn hide(hwnd: NonZeroIsize) {
+    // SAFETY: ShowWindow accepts any value; a stale handle fails without effect.
+    let _ = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+            HWND(hwnd.get() as *mut _),
+            windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+        )
+    };
+}
+
+/// Shows a window hidden by [`hide`] or minimized, and brings it to the front. Windows lets
+/// a process take the foreground right after the user clicked its notification icon.
+pub fn restore(hwnd: NonZeroIsize) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+    };
+    let hwnd = HWND(hwnd.get() as *mut _);
+    // SAFETY: as in `hide`.
+    let minimized = unsafe { IsIconic(hwnd) }.as_bool();
+    // SAFETY: as in `hide`.
+    let _ = unsafe { ShowWindow(hwnd, if minimized { SW_RESTORE } else { SW_SHOW }) };
+    // SAFETY: as in `hide`.
+    let _ = unsafe { SetForegroundWindow(hwnd) };
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;

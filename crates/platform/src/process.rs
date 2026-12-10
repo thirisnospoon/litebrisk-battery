@@ -6,15 +6,17 @@ use std::os::windows::io::AsRawHandle;
 use std::process::Child;
 use std::time::{Duration, SystemTime};
 
-use windows::Win32::Foundation::{FILETIME, HANDLE, HWND, LPARAM};
+use windows::Win32::Foundation::{FILETIME, HANDLE, HWND, LPARAM, POINT};
 use windows::Win32::System::ProcessStatus::{
     GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
 };
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, ShowWindow,
+    EnumWindows, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
+    IsWindowVisible, SW_HIDE, ShowWindow, WindowFromPoint,
 };
 use windows::core::BOOL;
 
@@ -91,6 +93,56 @@ pub fn hide_windows(pid: u32) -> usize {
         let _ = unsafe { ShowWindow(window, SW_HIDE) };
     }
     windows.len()
+}
+
+/// What the user is doing that a measurement of process `pid` could be disturbed by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UserInput {
+    /// Where the mouse pointer is, in screen pixels.
+    pub cursor: (i32, i32),
+    /// Whether the pointer is over one of the process's windows.
+    pub over_process: bool,
+    /// Whether one of the process's windows is in the foreground, receiving keys.
+    pub process_in_front: bool,
+    /// The system's count of the last keyboard or mouse input, in milliseconds.
+    pub last_input_ms: u32,
+}
+
+/// Reads, without changing anything, where the user's input goes relative to process
+/// `pid`. For telling a measurement of the app apart from someone using it.
+pub fn user_input(pid: u32) -> io::Result<UserInput> {
+    let owner = |window: HWND| {
+        if window.is_invalid() {
+            return 0;
+        }
+        // SAFETY: plain call; the root of a window that has gone since is an invalid handle.
+        let root = unsafe { GetAncestor(window, GA_ROOT) };
+        let mut owner = 0;
+        // SAFETY: `owner` is a writable u32; an invalid handle leaves it 0.
+        unsafe { GetWindowThreadProcessId(root, Some(&mut owner)) };
+        owner
+    };
+    let mut cursor = POINT::default();
+    // SAFETY: `cursor` is a writable POINT.
+    unsafe { GetCursorPos(&mut cursor) }?;
+    // SAFETY: plain call.
+    let under = unsafe { WindowFromPoint(cursor) };
+    // SAFETY: plain call.
+    let front = unsafe { GetForegroundWindow() };
+    let mut last = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: `last` is a LASTINPUTINFO with its size set.
+    if !unsafe { GetLastInputInfo(&mut last) }.as_bool() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(UserInput {
+        cursor: (cursor.x, cursor.y),
+        over_process: owner(under) == pid,
+        process_in_front: owner(front) == pid,
+        last_input_ms: last.dwTime,
+    })
 }
 
 fn visible_windows(pid: u32) -> Vec<HWND> {
@@ -194,5 +246,13 @@ mod tests {
     #[test]
     fn a_console_child_has_no_visible_window() {
         assert!(!has_visible_window(std::process::id()));
+    }
+
+    #[test]
+    fn user_input_is_read_for_a_process_without_windows() {
+        // CI runners have a desktop; a locked or absent one is an error, not a panic.
+        if let Ok(input) = user_input(u32::MAX - 1) {
+            assert!(!input.over_process && !input.process_in_front);
+        }
     }
 }

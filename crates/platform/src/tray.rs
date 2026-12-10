@@ -15,8 +15,9 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
-    NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIIF_RESPECT_QUIET_TIME,
+    NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_BALLOONUSERCLICK, NIN_SELECT,
+    NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
@@ -32,6 +33,10 @@ use windows::core::{PCWSTR, w};
 const CLASS: PCWSTR = w!("NotifyIconOwner");
 const WM_ICON: u32 = WM_APP + 1;
 const WM_TOOLTIP: u32 = WM_APP + 2;
+const WM_BALLOON: u32 = WM_APP + 3;
+/// A balloon's title holds 64 UTF-16 units and its text 256, NULs included.
+const TITLE_UNITS: usize = 63;
+const TEXT_UNITS: usize = 255;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const ICON_ID: u32 = 1;
 /// The tooltip holds 128 UTF-16 units, the terminating NUL included.
@@ -43,6 +48,8 @@ pub enum TrayEvent {
     Activate,
     /// A menu item was chosen.
     Menu(u32),
+    /// The notification last shown was clicked.
+    Notification,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +70,8 @@ pub struct Tray {
 #[derive(Debug)]
 struct Shared {
     tooltip: Mutex<String>,
+    /// The notification waiting for the tray thread to show it: title and text.
+    balloon: Mutex<Option<(String, String)>>,
     shown: AtomicBool,
 }
 
@@ -93,6 +102,7 @@ impl Tray {
         }
         let shared = Arc::new(Shared {
             tooltip: Mutex::new(tooltip.to_string()),
+            balloon: Mutex::new(None),
             shown: AtomicBool::new(false),
         });
         let state = State {
@@ -131,6 +141,17 @@ impl Tray {
         }
         // SAFETY: the window lives until this value is dropped; posting to it is thread-safe.
         let _ = unsafe { PostMessageW(Some(self.hwnd()), WM_TOOLTIP, WPARAM(0), LPARAM(0)) };
+    }
+
+    /// Shows a notification from the icon; Windows 11 shows it as an ordinary notification
+    /// under the app's name, and holds it back during Focus or a presentation. Text past the
+    /// limits Windows sets is cut.
+    pub fn notify(&self, title: &str, text: &str) {
+        if let Ok(mut balloon) = self.shared.balloon.lock() {
+            *balloon = Some((title.to_string(), text.to_string()));
+        }
+        // SAFETY: as in `set_tooltip`.
+        let _ = unsafe { PostMessageW(Some(self.hwnd()), WM_BALLOON, WPARAM(0), LPARAM(0)) };
     }
 
     /// Whether the icon is in the notification area now.
@@ -240,6 +261,7 @@ unsafe extern "system" fn window_proc(
             let event = (lparam.0 & 0xFFFF) as u32;
             match event {
                 NIN_SELECT | NIN_KEYSELECT => (state_ref.on_event)(TrayEvent::Activate),
+                NIN_BALLOONUSERCLICK => (state_ref.on_event)(TrayEvent::Notification),
                 WM_CONTEXTMENU => {
                     let x = (wparam.0 & 0xFFFF) as u16 as i16 as i32;
                     let y = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
@@ -253,6 +275,10 @@ unsafe extern "system" fn window_proc(
         }
         WM_TOOLTIP => {
             modify_tip(window, state_ref);
+            LRESULT(0)
+        }
+        WM_BALLOON => {
+            show_balloon(window, state_ref);
             LRESULT(0)
         }
         WM_CLOSE => {
@@ -341,6 +367,21 @@ fn add_icon(window: HWND, state: &State) {
 
 fn modify_tip(window: HWND, state: &State) {
     let data = icon_data(window, state);
+    // SAFETY: as in `add_icon`.
+    let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+}
+
+fn show_balloon(window: HWND, state: &State) {
+    let Some((title, text)) = state.shared.balloon.lock().ok().and_then(|mut b| b.take()) else {
+        return;
+    };
+    let mut data = icon_data(window, state);
+    data.uFlags |= NIF_INFO;
+    data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+    let title: Vec<u16> = title.encode_utf16().take(TITLE_UNITS).collect();
+    data.szInfoTitle[..title.len()].copy_from_slice(&title);
+    let text: Vec<u16> = text.encode_utf16().take(TEXT_UNITS).collect();
+    data.szInfo[..text.len()].copy_from_slice(&text);
     // SAFETY: as in `add_icon`.
     let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
 }

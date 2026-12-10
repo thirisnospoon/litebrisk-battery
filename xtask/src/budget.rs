@@ -80,9 +80,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), Failure> {
     let mut app = Launched::start(&exe)?;
     app.wait_for_window()?;
     std::thread::sleep(SETTLE);
-    let cpu_before = platform::process::cpu_time(&app.child).map_err(broken("CPU time"))?;
-    std::thread::sleep(IDLE_WINDOW);
-    let cpu_after = platform::process::cpu_time(&app.child).map_err(broken("CPU time"))?;
+    let idle_cpu = quiet_cpu(&app, "idle")?;
     let memory = platform::process::memory(app.child.id()).map_err(broken("memory"))?;
 
     if platform::process::hide_windows(app.child.id()) == 0 {
@@ -91,9 +89,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), Failure> {
         ));
     }
     std::thread::sleep(HIDDEN_SETTLE);
-    let hidden_before = platform::process::cpu_time(&app.child).map_err(broken("CPU time"))?;
-    std::thread::sleep(IDLE_WINDOW);
-    let hidden_after = platform::process::cpu_time(&app.child).map_err(broken("CPU time"))?;
+    let hidden_cpu = quiet_cpu(&app, "hidden")?;
     let hidden_memory = platform::process::memory(app.child.id()).map_err(broken("memory"))?;
     drop(app);
 
@@ -105,14 +101,8 @@ pub(crate) fn run(args: &[String]) -> Result<(), Failure> {
             "idle_private_working_set",
             memory.private_working_set as f64 / MB,
         ),
-        (
-            "idle_cpu",
-            cpu_after.saturating_sub(cpu_before).as_secs_f64() * 1000.0,
-        ),
-        (
-            "hidden_cpu",
-            hidden_after.saturating_sub(hidden_before).as_secs_f64() * 1000.0,
-        ),
+        ("idle_cpu", idle_cpu),
+        ("hidden_cpu", hidden_cpu),
     ];
 
     println!("{:<26} {:>10} {:>10}  unit", "", "measured", "limit");
@@ -201,6 +191,43 @@ impl Options {
         }
         Ok(options)
     }
+}
+
+/// Tries at most this many 10 s windows for one without input to the app.
+const QUIET_TRIES: usize = 4;
+
+/// Milliseconds of CPU the app uses in [`IDLE_WINDOW`] while nobody uses it.
+///
+/// On a desktop where someone is working, the app's window can open under their pointer or
+/// take their keys, and drawing hover states is work done for input, not idle cost. A window
+/// with input over the app or to it is measured again; if every try had input, the lowest
+/// is reported and said to be disturbed.
+fn quiet_cpu(app: &Launched, what: &str) -> Result<f64, Failure> {
+    let pid = app.child.id();
+    let mut lowest = f64::INFINITY;
+    for _ in 0..QUIET_TRIES {
+        let before = platform::process::cpu_time(&app.child).map_err(broken("CPU time"))?;
+        let end = Instant::now() + IDLE_WINDOW;
+        let mut last = platform::process::user_input(pid).ok();
+        let mut disturbed = false;
+        while Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(100));
+            let now = platform::process::user_input(pid).ok();
+            if let (Some(a), Some(b)) = (last, now) {
+                let input = a.last_input_ms != b.last_input_ms || a.cursor != b.cursor;
+                disturbed |= input && (b.over_process || b.process_in_front);
+            }
+            last = now;
+        }
+        let after = platform::process::cpu_time(&app.child).map_err(broken("CPU time"))?;
+        let ms = after.saturating_sub(before).as_secs_f64() * 1000.0;
+        if !disturbed {
+            return Ok(ms);
+        }
+        lowest = lowest.min(ms);
+    }
+    println!("{what} CPU: every window had input to the app; the lowest is shown");
+    Ok(lowest)
 }
 
 fn build() -> Result<(), Failure> {
