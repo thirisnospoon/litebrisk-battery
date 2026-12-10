@@ -7,7 +7,7 @@ mod lock;
 mod log;
 mod settings;
 
-pub use db::{Batch, Db, DbError, Registered, StoredBattery, USAGE_KEPT};
+pub use db::{Batch, ChargePoint, Db, DbError, Registered, StoredBattery, USAGE_KEPT};
 pub use folder::{DataFolder, Environment, FolderError, Source};
 pub use lock::{FolderLock, LockError};
 pub use log::{Level, Log};

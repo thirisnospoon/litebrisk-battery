@@ -102,6 +102,17 @@ impl Batch {
     }
 }
 
+/// The last reading of a battery in one interval of a chart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChargePoint {
+    pub battery: BatteryId,
+    /// The interval's number: its start divided by the interval's length.
+    pub bucket: i64,
+    pub remaining: u32,
+    pub full: u32,
+    pub on_ac: bool,
+}
+
 /// How long programs' work is kept (docs/adr/0004-app-usage.md).
 pub const USAGE_KEPT: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
 
@@ -330,6 +341,39 @@ impl Db {
 }
 
 impl Db {
+    /// For each battery and each `bucket` long interval from `from` up to `to`, the last
+    /// reading with a charge in it. At most one row per battery and interval, so a day of
+    /// readings every 2 s comes back as a few hundred rows.
+    pub fn charge_points(
+        &self,
+        from: Timestamp,
+        to: Timestamp,
+        bucket: Duration,
+    ) -> Result<Vec<ChargePoint>, DbError> {
+        let bucket = i64::try_from(bucket.as_millis()).unwrap_or(i64::MAX).max(1);
+        self.call(move |conn| {
+            // SQLite takes the bare columns from the row that has the max().
+            let mut stmt = conn.prepare_cached(
+                "SELECT battery_id, at_ms / ?3 AS k, max(at_ms), remaining, full_charged,
+                     power_online
+                 FROM samples
+                 WHERE at_ms >= ?1 AND at_ms < ?2 AND remaining IS NOT NULL
+                     AND full_charged > 0
+                 GROUP BY battery_id, k ORDER BY k, battery_id",
+            )?;
+            let rows = stmt.query_map(params![from.unix_ms(), to.unix_ms(), bucket], |r| {
+                Ok(ChargePoint {
+                    battery: BatteryId(r.get(0)?),
+                    bucket: r.get(1)?,
+                    remaining: r.get(3)?,
+                    full: r.get(4)?,
+                    on_ac: r.get(5)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
     /// Programs' work from `from` up to, not including, `to`, the most first, at most
     /// `limit` of them.
     pub fn app_totals(
@@ -1147,5 +1191,53 @@ mod tests {
             db.notified_since(Timestamp::from_unix_ms(0)).unwrap().len(),
             2
         );
+    }
+
+    #[test]
+    fn charge_points_keep_the_last_reading_of_each_interval() {
+        let dir = TestDir::new();
+        let db = Db::open(&dir.path().join("h.sqlite3")).unwrap();
+        let id = db
+            .register(
+                &facts(),
+                Fingerprint::of(&facts(), Some("1"), None),
+                Timestamp::from_unix_ms(0),
+            )
+            .unwrap()
+            .id;
+        let at = |ms: i64, remaining: Option<u32>, online: bool| {
+            let mut s = sample(ms);
+            s.remaining = remaining;
+            s.power_online = online;
+            (id, s)
+        };
+        db.write(&Batch {
+            samples: vec![
+                at(1_000, Some(50_000), false),
+                at(9_000, Some(49_000), false),
+                at(12_000, Some(48_000), true),
+                // No charge in it: left out, the interval keeps the reading before.
+                at(15_000, None, true),
+                at(31_000, Some(47_000), false),
+            ],
+            ..Batch::default()
+        })
+        .unwrap();
+        let points = db
+            .charge_points(
+                Timestamp::from_unix_ms(0),
+                Timestamp::from_unix_ms(40_000),
+                Duration::from_secs(10),
+            )
+            .unwrap();
+        let summary: Vec<_> = points
+            .iter()
+            .map(|p| (p.bucket, p.remaining, p.on_ac))
+            .collect();
+        assert_eq!(
+            summary,
+            [(0, 49_000, false), (1, 48_000, true), (3, 47_000, false)]
+        );
+        assert!(points.iter().all(|p| p.battery == id && p.full == 61_140));
     }
 }
