@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 
-use windows::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
@@ -18,8 +20,9 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, IDI_APPLICATION, LoadIconW,
-    MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    DispatchMessageW, GWLP_USERDATA, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, HICON,
+    IDI_APPLICATION, IMAGE_ICON, LR_SHARED, LoadIconW, LoadImageW, MF_STRING, MSG, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
     SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
     WM_DESTROY, WM_NULL, WNDCLASSW, WS_OVERLAPPED,
@@ -68,6 +71,9 @@ struct State {
     menu: Vec<MenuItem>,
     shared: Arc<Shared>,
     taskbar_created: u32,
+    /// The icon's handle as a number, so the state can move to the tray thread; it is a
+    /// shared icon, valid for the life of the process.
+    icon: isize,
 }
 
 impl Tray {
@@ -94,6 +100,7 @@ impl Tray {
             menu,
             shared: shared.clone(),
             taskbar_created: 0,
+            icon: 0,
         };
         let (ready, started) = mpsc::channel();
         let thread = std::thread::Builder::new()
@@ -185,6 +192,7 @@ fn create_window(mut state: State) -> io::Result<HWND> {
             return Err(e);
         }
     }
+    state.icon = app_icon(instance.into()).0 as isize;
     // SAFETY: a static, NUL-terminated message name.
     state.taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     // SAFETY: the class is registered; the window is never shown.
@@ -280,10 +288,7 @@ fn icon_data(window: HWND, state: &State) -> NOTIFYICONDATAW {
         uCallbackMessage: WM_ICON,
         ..Default::default()
     };
-    // SAFETY: a stock icon; shared icons are not freed.
-    if let Ok(icon) = unsafe { LoadIconW(None, IDI_APPLICATION) } {
-        data.hIcon = icon;
-    }
+    data.hIcon = HICON(state.icon as *mut _);
     let tooltip = state
         .shared
         .tooltip
@@ -293,6 +298,33 @@ fn icon_data(window: HWND, state: &State) -> NOTIFYICONDATAW {
     let units: Vec<u16> = tooltip.encode_utf16().take(TIP_UNITS).collect();
     data.szTip[..units.len()].copy_from_slice(&units);
     data
+}
+
+/// The executable's own icon, resource 1, which Explorer and the window show too, at the
+/// small-icon size; the stock application icon when the executable has none.
+fn app_icon(module: HINSTANCE) -> HICON {
+    // SAFETY: plain call.
+    let width = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    // SAFETY: plain call.
+    let height = unsafe { GetSystemMetrics(SM_CYSMICON) };
+    // SAFETY: a pointer with the value 1 is MAKEINTRESOURCE(1), an ordinal that is never read
+    // through.
+    // A shared icon is owned by the system and never freed by us.
+    let own = unsafe {
+        LoadImageW(
+            Some(module),
+            PCWSTR(std::ptr::without_provenance(1)),
+            IMAGE_ICON,
+            width,
+            height,
+            LR_SHARED,
+        )
+    };
+    match own {
+        Ok(handle) => HICON(handle.0),
+        // SAFETY: a stock icon, shared and never freed.
+        Err(_) => unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default(),
+    }
 }
 
 fn add_icon(window: HWND, state: &State) {

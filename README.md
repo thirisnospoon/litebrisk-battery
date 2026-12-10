@@ -1,3 +1,5 @@
+<img src="assets/litebrisk-battery.png" alt="" width="96" height="96">
+
 # Litebrisk Battery
 
 See how your Windows laptop's battery is doing, how long the computer will really run, and

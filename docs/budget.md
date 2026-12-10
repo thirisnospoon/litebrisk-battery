@@ -6,7 +6,7 @@ the pull request makes the case for raising it.
 
 | Measure | Limit | Measured 2026-12-09 |
 |---|---|---|
-| `litebrisk-battery.exe` size | 20 MB | 4.6 MB |
+| `litebrisk-battery.exe` size | 20 MB | 4.7 MB |
 | Process start to visible window, median | 500 ms | 250–383 ms |
 | Idle private working set, 5 s after start | 80 MB | 18–30 MB |
 | Idle CPU time over 10 s | 20 ms | 0 ms |
@@ -54,6 +54,11 @@ That test does not exist yet.
 - Idle CPU is the kernel and user time the process uses in 10 s while nothing happens.
   It is measured twice: with the window visible, then with it hidden as when the window is
   closed to the tray. The hidden window's private working set is printed too (18.7 MB).
+
+The window icon, embedded in the executable and loaded when the window is created, adds
+about 25 ms to the start: 236 ms median without it, 262 ms with it (2026-12-10, nine
+launches each). Measurements taken while the laptop is busy run up to 400 ms; compare
+numbers taken back to back.
 
 The first run after a build is slower (383 ms median, one launch at 611 ms) while Windows
 caches the new binary; later runs settle at about 250 ms.

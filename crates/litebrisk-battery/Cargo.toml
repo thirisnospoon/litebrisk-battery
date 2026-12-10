@@ -11,5 +11,9 @@ publish.workspace = true
 [dependencies]
 gpui.workspace = true
 
+[build-dependencies]
+# The icon and version info in the executable; runs at build time only.
+embed-resource = "3"
+
 [lints]
 workspace = true
