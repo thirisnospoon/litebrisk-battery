@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "Project tasks run with `cargo xtask`: the budget, crate layering and third-party notices"
+description = "Project tasks run with `cargo xtask`: the budget, crate layering, third-party notices and release files"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,8 +9,10 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+install.workspace = true
 platform.workspace = true
 serde_json = "1"
+update.workspace = true
 
 [lints]
 workspace = true

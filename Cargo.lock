@@ -2768,6 +2768,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "install"
+version = "0.0.0"
+dependencies = [
+ "platform",
+ "store",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "instant"
 version = "0.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4880,6 +4889,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "setup"
+version = "0.0.0"
+dependencies = [
+ "embed-resource",
+ "gpui",
+ "install",
+ "platform",
+]
+
+[[package]]
 name = "sha1_smol"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5879,6 +5898,15 @@ name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
+
+[[package]]
+name = "update"
+version = "0.0.0"
+dependencies = [
+ "platform",
+ "serde_json",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "url"
@@ -6926,8 +6954,10 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 name = "xtask"
 version = "0.0.0"
 dependencies = [
+ "install",
  "platform",
  "serde_json",
+ "update",
 ]
 
 [[package]]

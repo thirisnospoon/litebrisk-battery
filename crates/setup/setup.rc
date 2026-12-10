@@ -1,0 +1,30 @@
+// The setup's icon and version info; build.rs fills in the placeholders. GPUI embeds its
+// own manifest, so `cargo xtask package-setup` swaps in setup.manifest afterwards: it says
+// the setup runs without elevation, which Windows would otherwise guess from the name.
+1 ICON "@ICON@"
+
+1 VERSIONINFO
+FILEVERSION @VERSION_COMMAS@
+PRODUCTVERSION @VERSION_COMMAS@
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Litebrisk"
+      VALUE "FileDescription", "Litebrisk Battery Setup"
+      VALUE "FileVersion", "@VERSION@"
+      VALUE "InternalName", "litebrisk-battery-setup"
+      VALUE "LegalCopyright", "MIT or Apache-2.0"
+      VALUE "OriginalFilename", "litebrisk-battery-setup.exe"
+      VALUE "ProductName", "Litebrisk Battery"
+      VALUE "ProductVersion", "@VERSION@"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

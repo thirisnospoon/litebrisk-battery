@@ -1,6 +1,7 @@
 //! Which crates may depend on which (docs/architecture.md).
 //!
 //! - Library crates never reach GPUI or the app binary, so the logic is testable without a UI.
+//!   The two programs with windows, the app and the setup, are the exceptions.
 //! - `domain` depends on nothing in the workspace.
 //! - Only `platform` uses the Windows API directly; everything `unsafe` stays there.
 
@@ -8,6 +9,8 @@ use crate::metadata::Graph;
 use crate::{APP, Failure};
 
 const TOOLS: &str = "xtask";
+/// The installer, a second program with a window (docs/adr/0009-installer.md).
+const SETUP: &str = "setup";
 const WINDOWS_API: [&str; 2] = ["windows", "windows-sys"];
 
 pub(crate) fn run(args: &[String]) -> Result<(), Failure> {
@@ -41,10 +44,12 @@ fn check(graph: &Graph) -> Vec<String> {
                 .any(|d| graph.packages.get(d).is_some_and(|p| p.name == target))
         };
 
-        if name != APP && name != TOOLS {
-            for forbidden in ["gpui", APP] {
+        if name != APP && name != SETUP && name != TOOLS {
+            for forbidden in ["gpui", APP, SETUP] {
                 if reaches(forbidden) {
-                    broken.push(format!("{name} depends on {forbidden}; only {APP} may"));
+                    broken.push(format!(
+                        "{name} depends on {forbidden}; only {APP} and {SETUP} may"
+                    ));
                 }
             }
         }
@@ -131,7 +136,7 @@ mod tests {
         ]);
         assert_eq!(
             check(&g),
-            ["runtime depends on gpui; only litebrisk-battery may"]
+            ["runtime depends on gpui; only litebrisk-battery and setup may"]
         );
     }
 

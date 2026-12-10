@@ -1,0 +1,17 @@
+[package]
+name = "install"
+description = "Installing, updating in place and removing the app for the current user"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+platform.workspace = true
+store.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -14,8 +14,10 @@ publish = false
 [workspace.dependencies]
 collector = { path = "crates/collector" }
 domain = { path = "crates/domain" }
+install = { path = "crates/install" }
 platform = { path = "crates/platform" }
 store = { path = "crates/store" }
+update = { path = "crates/update" }
 
 gpui = "=0.2.2"
 # SQLite compiled in, so every machine runs the same version (docs/adr/0003-storage.md).

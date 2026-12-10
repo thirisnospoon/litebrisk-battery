@@ -23,6 +23,10 @@ cargo xtask budget --build
   dependencies and commit the result.
 - `cargo xtask budget` measures the release build against [docs/budget.md](docs/budget.md).
   A change that goes over a limit needs a reason in the pull request.
+- `cargo xtask dist` builds the release files into `dist\`: the setup, a zip and
+  `SHA256SUMS`. With `--key <file>` it also signs the setup for the update check
+  ([docs/adr/0010-updates.md](docs/adr/0010-updates.md)); `cargo xtask update-key <file>`
+  makes that key once, outside the repository.
 
 ## Code
 

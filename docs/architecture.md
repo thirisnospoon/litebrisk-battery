@@ -1,7 +1,8 @@
 # Architecture
 
 One process. The window, the tray icon and the collector that records battery history all
-run in it; there is no service and nothing runs elevated. Closing the window either exits
+run in it; there is no service and nothing runs elevated. The setup is a second program,
+run only to install, update or remove the app ([0009](adr/0009-installer.md)). Closing the window either exits
 or leaves the collector running behind the tray icon, as the user chose; exiting stops
 everything.
 
@@ -18,11 +19,14 @@ tray icon.
 | Crate | Owns | Depends on |
 |---|---|---|
 | `litebrisk-battery` | The window, the views, the tray. Thin: it wires library crates to views. | everything below, `gpui` |
+| `setup` | The installer and uninstaller window, `litebrisk-battery-setup.exe`. | `install`, `platform`, `gpui` |
+| `install` | Installing for the current user: the files the setup carries, the swap, the registry entries, shortcuts, removing it all. | `platform`, `store` |
+| `update` | The update check against GitHub, the download and its signature ([0010](adr/0010-updates.md)). | `platform`, `serde_json` |
 | `collector` | When to read the batteries, the snapshot the window shows, what goes into the history. | `domain`, `platform`, `store` |
 | `store` | The data folder, its lock, settings, the log and the history database. | `domain`, `rusqlite`, `serde_json` |
 | `domain` | Readings, charge state, health, battery identity. No I/O. | nothing |
-| `platform` | Windows API calls: batteries, power state, schemes, the power mode, the battery saver level, the Lenovo mode through Lenovo's driver and notifications, the tray icon and its notifications, process times, window helpers. All `unsafe` code. | `windows` |
-| `xtask` | Project tasks: budget, layering, notices. Not shipped. | `platform` |
+| `platform` | Windows API calls: batteries, power state, schemes, the power mode, the battery saver level, the Lenovo mode through Lenovo's driver and notifications, the tray icon and its notifications, process times, window helpers, HTTPS through WinHTTP, SHA-256 and ECDSA through CNG, per-user registry values and shortcuts. All `unsafe` code. | `windows` |
+| `xtask` | Project tasks: budget, layering, notices, release files, the update key. Not shipped. | `install`, `platform`, `update` |
 
 Planned, each added with its first real use:
 
@@ -34,7 +38,7 @@ Planned, each added with its first real use:
 
 `cargo xtask layers` enforces the rules:
 
-- only `litebrisk-battery` reaches GPUI, so library crates are tested without a UI;
+- only `litebrisk-battery` and `setup` reach GPUI, so library crates are tested without a UI;
 - `domain` depends on nothing in the workspace;
 - only `platform` uses the Windows API directly.
 
