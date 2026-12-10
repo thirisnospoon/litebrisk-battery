@@ -1,45 +1,190 @@
-<img src="assets/litebrisk-battery.png" alt="" width="96" height="96">
+<p align="center">
+  <img src="assets/litebrisk-battery.png" width="96" height="96" alt="Litebrisk Battery logo">
+</p>
 
-# Litebrisk Battery
+<h1 align="center">Litebrisk Battery: see how your laptop battery is really doing</h1>
 
-See how your Windows laptop's battery is doing, how long the computer will really run, and
-which power settings make it run longer.
+<p align="center">
+  A small native app for Windows laptops that shows the battery's health, where the charge
+  goes and how long the computer will really run, without costing more battery than it saves.
+</p>
 
-A native app written in Rust on [GPUI](https://www.gpui.rs/). It reads the battery through
-the documented Windows battery and power interfaces, keeps its history on your computer and
-never talks to the network.
+<p align="center">
+  <img src="https://img.shields.io/badge/platform-Windows%2011%20x64-blue" alt="Platform: Windows 11 x64">
+  <img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-green" alt="License: MIT or Apache-2.0">
+  <img src="https://img.shields.io/badge/status-early%20development-orange" alt="Status: early development">
+</p>
+
+<p align="center">
+  <a href="#building-from-source">Build from source</a>
+  · <a href="#frequently-asked-questions">FAQ</a>
+  · <a href="docs/architecture.md">Architecture</a>
+  · <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+Litebrisk Battery reads the battery the way Windows itself does, through the documented
+battery and power interfaces, and tells you in plain words what it found: how much the
+battery holds compared to when it was new, how fast it is charging or draining, and what
+the power settings are doing. No account, no services, no network. The app is written in
+Rust on [GPUI](https://www.gpui.rs/), the GPU-rendered UI framework behind the Zed editor.
+It is a 7.4 MB executable that idles at about 20 MB of memory and no CPU. A battery app
+that drains the battery would be a bit embarrassing, so we measure.
 
 > [!WARNING]
-> Early development. There is nothing to use yet: the app opens an empty window. The plan
-> is in [docs/architecture.md](docs/architecture.md) and the decisions behind it in
-> [docs/adr](docs/adr).
+> **Litebrisk Battery is in early development and there is no release yet.** You can build
+> it from source and see the charge, the power going in or out and the battery's health,
+> with every reading kept on your computer. Charts, the runtime forecast and power profiles
+> are next. The history format may change between versions.
+> Bug reports are welcome: [open an issue](https://github.com/thirisnospoon/litebrisk-battery/issues).
 
-## Goals
+![Litebrisk Battery showing the charge, the energy in the battery, the power going in and the power source](docs/images/litebrisk-battery.png)
 
-- The app costs less battery than it can save. Its own background use is measured and
-  published in [docs/budget.md](docs/budget.md), and checked on every change.
-- Numbers come from the battery's controller and say so. What the hardware does not report
-  is shown as unknown, never as zero; estimates are labelled as estimates.
-- Power settings are never changed silently. Before a profile is applied you see every
-  value that changes, on battery and plugged in; after, the values are read back and the
-  change can be undone.
-- History lives in one folder you can see, clean and move.
+## Why Litebrisk Battery?
 
-## Building
+Windows knows a lot about your battery and tells you very little of it. The full story is
+in `powercfg /batteryreport`, an HTML file that is accurate, complete and opened by nobody
+twice. Vendor utilities show more, next to an upsell, a news feed and four background
+services.
 
-Windows 11 x64 (Windows 10 22H2 is untested), with the Rust toolchain pinned in
-`rust-toolchain.toml` (rustup installs it on the first build).
+- **Honest numbers.** Values come from the battery's controller and say so. What the
+  hardware does not report is shown as unknown, never as zero; estimates are labelled as
+  estimates. A battery at 101.9% of its design capacity is shown as exactly that. Some
+  batteries are optimistic, and so is their firmware.
+- **Small and quiet.** No Electron, no browser engine, no background service. The battery
+  is read every few seconds only while you look at it; otherwise the app waits for the
+  driver to say something changed, and uses no CPU at all while nothing does.
+- **One folder.** The history, settings and logs live in `%USERPROFILE%\Litebrisk Battery`,
+  a folder you can see, measure, clean and move.
+- **Careful with settings.** Power settings are never changed behind your back. When power
+  profiles arrive, every value that changes is shown first, read back after, and can be
+  undone.
 
+## What it does today
+
+- Overview: the charge in percent and watt-hours, whether the battery is charging, the
+  power going in or out, the power source and battery saver.
+- Health: the battery's full-charge capacity against its design capacity, wear, charge
+  cycles, chemistry and manufacturer, for each battery in the machine.
+- Keeps every reading, power change and sleep in a local SQLite database, for the history
+  views to come. Writes are batched, so the disk is not woken for every reading.
+- Light and dark themes following Windows, keyboard navigation (Ctrl+1 to Ctrl+5 switch
+  pages), and a window that does nothing while nothing changes.
+
+### What it does not do (yet)
+
+- No charts, discharge sessions or runtime forecast yet. The readings they need are
+  already being kept.
+- No list of the programs that drain the battery yet. It is in progress.
+- No power profiles, tray icon or notifications yet.
+- No charge limit, fan or overclocking controls, and no writes to the laptop's embedded
+  controller. Nobody wants a battery app to be the reason the fan stopped.
+- No installer and no release builds. Windows 10 is untested.
+
+## Performance and memory usage
+
+Measured with `cargo xtask budget` on the release build, Windows 11, Ryzen 7 7735HS,
+Radeon 680M, 28 GB RAM, with an empty data folder.
+
+| Metric | Measured | Limit checked in CI |
+|---|---|---|
+| `litebrisk-battery.exe` size | 7.4 MB | 20 MB |
+| Startup, process start to visible window | 0.32 s | 0.5 s |
+| App process, idle, private working set | 20.6 MB | 80 MB |
+| CPU over 10 s, window hidden | 0 ms | 20 ms |
+| CPU over 10 s, window visible, battery read every 2 s | 0–16 ms | 20 ms |
+
+With the window hidden the app has no timers: it sleeps until the battery driver or
+Windows reports a change. The goal for collecting in the background is at most 2% of the
+laptop's discharge rate without the app.
+
+Details and method: [docs/budget.md](docs/budget.md).
+
+## Building from source
+
+You need Windows 11 x64 and the Rust toolchain; `rust-toolchain.toml` pins the version and
+rustup installs it on the first build.
+
+```powershell
+git clone https://github.com/thirisnospoon/litebrisk-battery
+cd litebrisk-battery
+cargo run --release -p litebrisk-battery
 ```
-cargo build --release
-```
 
-The binary is `target\release\litebrisk-battery.exe`. Checks and project tasks are
-described in [CONTRIBUTING.md](CONTRIBUTING.md).
+The first release build takes a few minutes; the result is
+`target\release\litebrisk-battery.exe`. It needs no installation and no administrator
+rights.
+
+The data folder defaults to `%USERPROFILE%\Litebrisk Battery`. Set `LITEBRISK_BATTERY_DATA`
+to use another one, or put an empty file named `portable` next to the executable to keep
+everything in a `Litebrisk Battery` folder beside it.
+
+`cargo run -p platform --example probe` prints what your battery reports, without serial
+numbers. Checks and project tasks are described in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Architecture
+
+The UI is one GPUI crate; everything else is a plain Rust library tested without a window.
+The battery is read on a background thread of its own, and every Windows API call and all
+`unsafe` code live in one crate.
+
+| Crate | Purpose |
+|---|---|
+| `litebrisk-battery` | Window, pages, wiring |
+| `collector` | Reading the batteries and power notifications, deciding when to read and what to keep |
+| `store` | The data folder, the SQLite history and the log |
+| `platform` | Every Windows API call and all `unsafe` |
+| `domain` | Types and rules, no I/O |
+
+Design notes are in [docs/architecture.md](docs/architecture.md) and the decisions behind
+them in [docs/adr](docs/adr).
+
+## Frequently asked questions
+
+**What is Litebrisk Battery?**
+A native Windows app that shows how a laptop's battery is doing: its charge, its health
+and where the energy goes. Free and open source.
+
+**Does it need administrator rights?**
+No. It reads the battery and power state the way any program may.
+
+**Does it send anything anywhere?**
+No. It has no network code at all, so there is nothing to opt out of.
+
+**Why does Health show more than 100%?**
+Because the battery reports a full-charge capacity above its design capacity. New
+batteries often do. Enjoy it while it lasts; it will not last.
+
+**Will it make my battery last longer?**
+By itself, no. It shows where the charge goes, which is the part you can act on. Power
+profiles that change the settings, with a preview and undo, come later.
+
+**Can I use it on a desktop?**
+It runs, and tells you there is no battery. Accurate, if not very useful.
+
+**How is it different from the battery report or my laptop maker's utility?**
+`powercfg /batteryreport` is a snapshot you generate by hand. Vendor utilities cover one
+brand and bring their own services. Litebrisk Battery keeps a history by itself, works on
+any laptop Windows can read a battery from, and stays out of the way. It is also far less
+mature.
+
+## Related
+
+Litebrisk Battery is part of the Litebrisk family of small native tools, next to
+[Litebrisk IDE](https://github.com/thirisnospoon/litebrisk-ide), a lightweight Python IDE,
+and [Litebrisk LLM](https://github.com/thirisnospoon/litebrisk-llm), for running language
+models locally.
+
+## Contributing
+
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks
+a change must pass. Bug reports may be emotional, as long as they include the laptop model,
+the Windows version and what the app showed.
+
+Security issues: see [SECURITY.md](SECURITY.md).
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
 [MIT license](LICENSE-MIT) at your option. Third-party licenses are in
 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
 
