@@ -30,6 +30,8 @@ use crate::widgets::{
     battery_gauge, capacity_bar, charge_chart, choice, figure, nav_item, primary_button, secondary,
     share_bar, switch, title,
 };
+mod updates;
+
 use crate::{
     FocusNext, FocusPrevious, ShowDiagnostics, ShowHealth, ShowHistory, ShowOverview, ShowProfiles,
     ShowSettings, text,
@@ -80,6 +82,8 @@ pub(crate) struct Started {
     /// The collector, or why it could not start.
     pub(crate) collector: Result<Collector, String>,
     pub(crate) snapshots: Receiver,
+    /// Where downloaded updates go: `updates` in the data folder.
+    pub(crate) updates_dir: std::path::PathBuf,
 }
 
 pub(crate) struct Shell {
@@ -133,6 +137,7 @@ pub(crate) struct Shell {
     _its_watch: Option<ItsWatch>,
     _visibility: Option<VisibilityWatch>,
     _appearance: Subscription,
+    updates: updates::Updates,
     _lock: store::FolderLock,
 }
 
@@ -147,6 +152,7 @@ impl Shell {
             settings_problem,
             collector,
             mut snapshots,
+            updates_dir,
         } = started;
         let appearance = cx.observe_window_appearance(window, |this, window, cx| {
             this.apply_theme(window, cx);
@@ -299,9 +305,11 @@ impl Shell {
             _its_watch: its_watch,
             _visibility: visibility,
             _appearance: appearance,
+            updates: updates::Updates::new(updates_dir),
             _lock: lock,
         };
         shell.apply_theme(window, cx);
+        shell.start_updates(cx);
         shell
     }
 
@@ -419,6 +427,7 @@ impl Shell {
     }
 
     fn show(&mut self, snapshot: &Snapshot, cx: &mut Context<Self>) {
+        self.maybe_check_updates(cx);
         let history = std::mem::discriminant(&snapshot.history);
         if self.history != Some(history) {
             let line = match snapshot.history {
@@ -708,7 +717,6 @@ impl Shell {
                         )
                         .child(secondary(t, r.detail.clone()))
                 })))
-                .child(secondary(t, text::APPS_NOTE))
                 .into_any_element(),
         };
         div()
@@ -1135,14 +1143,7 @@ impl Shell {
                             cx.listener(move |this, _, _, cx| this.choose_lenovo(m, cx)),
                         )
                     }));
-            section = section
-                .child(line(text::LENOVO_MODE, None, buttons.into_any_element()))
-                .child(
-                    div()
-                        .pt(px(6.))
-                        .pb(px(4.))
-                        .child(secondary(t, text::LENOVO_NOTE)),
-                );
+            section = section.child(line(text::LENOVO_MODE, None, buttons.into_any_element()));
         }
         if let Some(level) = state.saver_level {
             let always = level == platform::saver::ALWAYS;
@@ -1168,13 +1169,7 @@ impl Shell {
                     t,
                     cx.listener(|this, _, _, cx| this.set_saver(true, cx)),
                 ));
-            section = section
-                .child(line(text::SAVER, saver_now, buttons.into_any_element()))
-                .child(
-                    div()
-                        .pt(px(6.))
-                        .child(secondary(t, text::saver_note(level))),
-                );
+            section = section.child(line(text::SAVER, saver_now, buttons.into_any_element()));
         }
         section = section
             .when_some(state.problem.clone(), |d, message| {
@@ -1258,6 +1253,19 @@ impl Shell {
                 t,
                 cx.listener(|this, _, _, cx| {
                     this.change_settings(|s| s.keep_in_tray = !s.keep_in_tray, cx)
+                }),
+            ))
+            .child(switch(
+                "check-updates",
+                text::CHECK_UPDATES,
+                text::CHECK_UPDATES_NOTE,
+                s.check_updates,
+                t,
+                cx.listener(|this, _, _, cx| {
+                    this.change_settings(|s| s.check_updates = !s.check_updates, cx);
+                    if this.settings.check_updates {
+                        this.check_updates(cx);
+                    }
                 }),
             ))
             .child(switch(
@@ -1468,11 +1476,8 @@ fn health_page(t: &Theme, cards: &[HealthCard]) -> AnyElement {
                     d.child(
                         div()
                             .pt(px(12.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.))
-                            .child(capacity_bar(t, permille))
-                            .child(secondary(t, text::CAPACITY_BAR_NOTE)),
+                            .pb(px(8.))
+                            .child(capacity_bar(t, permille)),
                     )
                 })
                 .when(!card.note.is_empty(), |d| {
@@ -1519,6 +1524,7 @@ impl Render for Shell {
                     .py(px(6.))
                     .pr(px(6.))
                     .children(self.notice_bars())
+                    .children(self.update_bar(cx))
                     .child(
                         div()
                             .flex_1()

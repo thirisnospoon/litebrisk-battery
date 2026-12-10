@@ -6,9 +6,9 @@ the pull request makes the case for raising it.
 
 | Measure | Limit | Measured 2026-12-10 |
 |---|---|---|
-| `litebrisk-battery.exe` size | 20 MB | 7.9 MB |
-| Process start to visible window, median | 500 ms | 198 ms |
-| Idle private working set, 5 s after start | 80 MB | 21.0 MB |
+| `litebrisk-battery.exe` size | 20 MB | 8.1 MB |
+| Process start to visible window, median | 500 ms | 258 ms |
+| Idle private working set, 5 s after start | 80 MB | 21.5 MB |
 | CPU time over 10 s, window visible | 20 ms | 0 ms |
 | Idle CPU time over 10 s, window hidden | 20 ms | 0 ms |
 | Private working set with a year of history open | 100 MB | not measured yet |
@@ -17,8 +17,8 @@ Measured on the reference laptop: Lenovo 83HU, Ryzen 7 7735HS, Radeon 680M, 28 G
 usable, Windows 11, NVMe SSD, on AC. The app reads the battery, shows Overview, Health
 and the programs list in History, and has its tray icon.
 
-The laptop's Lenovo mode moves the start time: the figure above was taken in Extreme
-performance; in Battery saving the median is about 250 ms. Compare measurements taken in
+The laptop's Lenovo mode moves the start time: the figure above was taken in Battery
+saving; in Extreme performance the median is about 200 ms. Compare measurements taken in
 the same mode.
 
 ### CPU while the window is visible

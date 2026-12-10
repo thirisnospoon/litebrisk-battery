@@ -16,10 +16,12 @@ futures = { version = "0.3", default-features = false, features = ["std"] }
 gpui.workspace = true
 # Already in the build through gpui; decodes the logo once instead of on every frame.
 image = { version = "0.25", default-features = false, features = ["png"] }
+install.workspace = true
 platform.workspace = true
 # Already in the build through gpui; the window's handle for the platform calls.
 raw-window-handle = "0.6"
 store.workspace = true
+update.workspace = true
 
 [dev-dependencies]
 futures = { version = "0.3", default-features = false, features = ["executor"] }

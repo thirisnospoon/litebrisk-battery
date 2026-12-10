@@ -55,11 +55,7 @@ pub(crate) fn of(part: &str, whole: &str) -> String {
 
 pub(crate) const RELATIVE: &str = "The battery reports relative units, so energy in Wh is \
      unknown.";
-pub(crate) const HELD: &str = "The charger is holding the battery. This is the battery's \
-     own small drain, not what the laptop uses.";
 pub(crate) const NOT_ESTIMATED: &str = "Not estimated yet";
-pub(crate) const NO_FORECAST: &str = "A forecast needs some time on battery power. The \
-     readings it uses are being kept from now on.";
 
 pub(crate) const HEALTH_ROW: &str = "Health";
 pub(crate) const DESIGN: &str = "Design capacity";
@@ -67,9 +63,6 @@ pub(crate) const FULL_CHARGE: &str = "Full-charge capacity";
 pub(crate) const CYCLES: &str = "Charge cycles";
 pub(crate) const CHEMISTRY: &str = "Chemistry";
 pub(crate) const MANUFACTURER: &str = "Manufacturer";
-pub(crate) const ABOVE_DESIGN: &str = "The battery reports a little more than its design \
-     capacity. Batteries measure their capacity within a few percent, so this means no \
-     measurable wear.";
 pub(crate) const HEALTH_RELATIVE: &str = "The battery reports relative units, so its health \
      cannot be worked out.";
 pub(crate) const HEALTH_MISSING: &str = "The battery does not report its design or \
@@ -78,9 +71,6 @@ pub(crate) const HEALTH_MISSING: &str = "The battery does not report its design 
 pub(crate) const APPS: &str = "Programs on battery";
 pub(crate) const APPS_EMPTY: &str = "Nothing recorded yet. Programs are measured once a minute \
      while the laptop runs on battery.";
-pub(crate) const APPS_NOTE: &str = "Each program's share of the processor and graphics work \
-     done on battery. The screen, Wi-Fi and the rest of the hardware use power too; that part \
-     belongs to no single program.";
 pub(crate) const APPS_WINDOWS: &str = "Open Windows battery usage";
 pub(crate) const DAY: &str = "24 hours";
 pub(crate) const WEEK: &str = "7 days";
@@ -96,16 +86,12 @@ pub(crate) const POWER_SECTION: &str = "Power mode and battery saver";
 pub(crate) const PLUGGED_IN: &str = "Plugged in";
 pub(crate) const NOW: &str = "Now";
 pub(crate) const LENOVO_MODE: &str = "Lenovo mode";
-pub(crate) const LENOVO_NOTE: &str = "The mode Fn+Q switches, set in the laptop's firmware. \
-     Lenovo's own software may switch it back.";
 pub(crate) const LAST_DAY: &str = "Last 24 hours";
 pub(crate) const PLUGGED_IN_LEGEND: &str = "Plugged in";
 pub(crate) const CHART_EMPTY: &str = "The chart fills in as readings are kept.";
 pub(crate) const CHART_START: &str = "24 h ago";
 pub(crate) const CHART_MIDDLE: &str = "12 h ago";
 pub(crate) const CHART_END: &str = "Now";
-pub(crate) const CAPACITY_BAR_NOTE: &str =
-    "The bar is the design capacity; the fill is what the battery holds when full today.";
 pub(crate) const MODE_READ_ONLY: &str = "The power mode cannot be changed from here: the \
      active power plan has no power mode, or this version of Windows does not allow it.";
 pub(crate) const OPEN_POWER_SETTINGS: &str = "Open power settings";
@@ -165,16 +151,6 @@ pub(crate) fn lenovo_did_not_hold(asked: platform::lenovo::LenovoMode) -> String
     format!("{} was not applied.", lenovo_mode(asked))
 }
 
-pub(crate) fn saver_note(level: u32) -> String {
-    if level >= platform::saver::ALWAYS {
-        "On whenever the laptop runs on battery. Plugged in, Windows keeps it off.".to_owned()
-    } else {
-        format!(
-            "Turns on by itself at {level}%. On keeps it on whenever the laptop runs on battery."
-        )
-    }
-}
-
 pub(crate) fn saver_did_not_hold(level: Option<u32>) -> String {
     match level {
         Some(level) => format!("Battery saver was not changed: Windows kept {level}%."),
@@ -189,6 +165,34 @@ pub(crate) const BUSY_NOTIFICATIONS: &str = "Tell me when a program keeps the la
 pub(crate) const BUSY_NOTIFICATIONS_NOTE: &str = "On battery, after 5 minutes of heavy use, \
      at most once every 3 hours for each program.";
 pub(crate) const TRAY_EXIT: &str = "Exit";
+pub(crate) const CHECK_UPDATES: &str = "Check for updates";
+pub(crate) const CHECK_UPDATES_NOTE: &str = "Once a day, asks GitHub whether a newer version is \
+     out. Nothing is downloaded until you click Download.";
+pub(crate) const WHATS_NEW: &str = "What's new";
+pub(crate) const LATER: &str = "Later";
+pub(crate) const DOWNLOAD: &str = "Download";
+pub(crate) const CANCEL: &str = "Cancel";
+pub(crate) const DISMISS: &str = "Dismiss";
+pub(crate) const INSTALL_AND_RESTART: &str = "Install and restart";
+pub(crate) const STARTING_SETUP: &str = "Starting the setup.";
+pub(crate) const NOT_INSTALLED: &str = "This copy was not installed with the setup, so it \
+     cannot update itself. The release page is open: download the setup or the zip there.";
+
+pub(crate) fn update_available(version: update::Version) -> String {
+    format!("Litebrisk Battery {version} is available.")
+}
+
+pub(crate) fn downloading(version: update::Version, got: &str, total: &str) -> String {
+    format!("Downloading {version}: {got} of {total}.")
+}
+
+pub(crate) fn update_ready(version: update::Version) -> String {
+    format!("Litebrisk Battery {version} is downloaded and checked.")
+}
+
+pub(crate) fn setup_did_not_start(error: &std::io::Error) -> String {
+    format!("The setup did not start ({error}). Try again, or download it from the release page.")
+}
 
 pub(crate) fn busy_title(program: &str) -> String {
     format!("{program} is keeping the laptop busy")

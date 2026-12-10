@@ -28,6 +28,15 @@ Nothing released yet. In development:
   are measured once a minute, only on battery; the records are kept for 30 days.
 - A notification area icon shows the charge. Closing the window keeps the app running
   there; Exit in the icon's menu ends it. Settings (Ctrl+,) can turn that off.
+- A setup, `litebrisk-battery-<version>-setup.exe`, installs the app for the current user
+  in `%LOCALAPPDATA%\Programs\Litebrisk Battery` without administrator rights, with a
+  Start menu shortcut (and a desktop one if chosen) and an entry in Installed apps with
+  Modify and Uninstall. Running a newer setup updates the install in place. Uninstalling
+  keeps the data folder unless you choose to delete it, and says where it is.
+- Settings has Check for updates, off by default. When on, the app asks GitHub once a day
+  for the latest release and shows a line when a newer one is out, with What's new,
+  Later and Download. The download shows its progress and can be cancelled; the setup is
+  checked against the project's signature before Install and restart runs it.
 - A notification when a program keeps the laptop busy on battery for 5 minutes, at most
   once every 3 hours for each program. "Don't notify" in History silences one program;
   Settings turns them all off.

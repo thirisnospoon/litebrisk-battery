@@ -3021,9 +3021,11 @@ dependencies = [
  "futures",
  "gpui",
  "image",
+ "install",
  "platform",
  "raw-window-handle",
  "store",
+ "update",
 ]
 
 [[package]]

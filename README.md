@@ -25,8 +25,9 @@
 Litebrisk Battery reads the battery the way Windows itself does, through the documented
 battery and power interfaces, and tells you in plain words what it found: how much the
 battery holds compared to when it was new, how fast it is charging or draining, and what
-the power settings are doing. No account, no services, no network. The app is written in
-Rust on [GPUI](https://www.gpui.rs/), the GPU-rendered UI framework behind the Zed editor.
+the power settings are doing. No account, no services, and no network unless you turn on
+the update check. The app is written in Rust on [GPUI](https://www.gpui.rs/), the
+GPU-rendered UI framework behind the Zed editor.
 It is an 8 MB executable that idles at about 20 MB of memory and no CPU. A battery app
 that drains the battery would be a bit embarrassing, so we measure.
 
@@ -48,8 +49,8 @@ services.
 
 - **Honest numbers.** Values come from the battery's controller and say so. What the
   hardware does not report is shown as unknown, never as zero; estimates are labelled as
-  estimates. A battery at 101.9% of its design capacity is shown as exactly that. Some
-  batteries are optimistic, and so is their firmware.
+  estimates. A battery that reports more than its design capacity shows 100%: batteries
+  measure themselves within a few percent, so that means no measurable wear.
 - **Small and quiet.** No Electron, no browser engine, no background service. The battery
   is read every few seconds only while you look at it; otherwise the app waits for the
   driver to say something changed, and uses no CPU at all while nothing does.
@@ -74,7 +75,7 @@ services.
   it.
 - Battery saver on or off. Windows has no switch for it that other programs may use, so
   on means the level at which it turns on by itself goes to 100%, and off puts the old
-  level back. The page says so.
+  level back.
 - Health: the battery's full-charge capacity against its design capacity, drawn as a bar,
   wear, charge cycles, chemistry and manufacturer, for each battery in the machine.
 - Programs on battery: which programs did the processor and graphics work while the
@@ -84,6 +85,12 @@ services.
 - A notification when a program keeps the laptop busy on battery for 5 minutes, at most
   once every 3 hours per program, with a "Don't notify" for the ones you meant to run.
 - A notification area icon with the charge; closing the window keeps the app there.
+- A setup that installs the app for your account only: no administrator rights, a Start
+  menu shortcut, an entry in Installed apps. Uninstalling leaves your history and settings
+  unless you tick the box that deletes them.
+- An update check, off until you turn it on in Settings. Once a day it asks GitHub for the
+  latest release and says when one is out; it downloads only when you click Download, and
+  runs the new setup only after checking the project's signature on it.
 - Keeps every reading, power change and sleep in a local SQLite database, for the history
   views to come. Writes are batched, so the disk is not woken for every reading.
 - Light and dark themes following Windows, keyboard navigation (Ctrl+1 to Ctrl+5 switch
@@ -96,7 +103,7 @@ services.
 - No power profiles yet.
 - No charge limit, fan or overclocking controls, and no writes to the laptop's embedded
   controller. Nobody wants a battery app to be the reason the fan stopped.
-- No installer and no release builds. Windows 10 is untested.
+- No release builds yet. Windows 10 is untested.
 
 ## Performance and memory usage
 
@@ -105,9 +112,9 @@ Radeon 680M, 28 GB RAM, with an empty data folder.
 
 | Metric | Measured | Limit checked in CI |
 |---|---|---|
-| `litebrisk-battery.exe` size | 7.9 MB | 20 MB |
-| Startup, process start to visible window | 0.20 s | 0.5 s |
-| App process, idle, private working set | 21.0 MB | 80 MB |
+| `litebrisk-battery.exe` size | 8.1 MB | 20 MB |
+| Startup, process start to visible window | 0.26 s | 0.5 s |
+| App process, idle, private working set | 21.5 MB | 80 MB |
 | CPU over 10 s, window hidden | 0 ms | 20 ms |
 | CPU over 10 s, window visible, battery read every 2 s | 0 ms | 20 ms |
 
@@ -136,6 +143,8 @@ rights.
 The data folder defaults to `%USERPROFILE%\Litebrisk Battery`. Set `LITEBRISK_BATTERY_DATA`
 to use another one, or put an empty file named `portable` next to the executable to keep
 everything in a `Litebrisk Battery` folder beside it.
+
+`cargo xtask dist` builds the setup and a zip of the same files into `dist\`.
 
 `cargo run -p platform --example probe` prints what your battery reports, without serial
 numbers. Checks and project tasks are described in [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -174,11 +183,14 @@ used. That is the part of the drain a program controls. The screen and Wi-Fi dra
 battery too and belong to no program.
 
 **Does it send anything anywhere?**
-No. It has no network code at all, so there is nothing to opt out of.
+Only if you turn on Check for updates in Settings. Then, once a day, it asks GitHub for
+the latest release of this repository. The request carries nothing about you or your
+computer, and nothing is downloaded until you click Download.
 
-**Why does Health show more than 100%?**
-Because the battery reports a full-charge capacity above its design capacity. New
-batteries often do. Enjoy it while it lasts; it will not last.
+**Why does Health stop at 100%?**
+Some batteries, new ones especially, report a full-charge capacity a little above their
+design capacity. Batteries measure their capacity within a few percent, so that means no
+measurable wear, and the app shows 100%. The exact figures are under Health.
 
 **Will it make my battery last longer?**
 By itself, no. It shows where the charge goes, which is the part you can act on. Power

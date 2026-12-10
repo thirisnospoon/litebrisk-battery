@@ -114,6 +114,7 @@ fn start() -> Result<Started, Failure> {
         settings_problem,
         collector,
         snapshots,
+        updates_dir: folder.root().join("updates"),
     })
 }
 

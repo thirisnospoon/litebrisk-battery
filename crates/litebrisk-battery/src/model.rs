@@ -169,12 +169,7 @@ fn overview(snapshot: &Snapshot) -> Overview {
             } else {
                 watts
             };
-            let power = row(text::POWER, flow);
-            if state == ChargeState::PluggedNotCharging && mw < 0 {
-                power.note(text::HELD)
-            } else {
-                power
-            }
+            row(text::POWER, flow)
         }
     };
 
@@ -183,10 +178,7 @@ fn overview(snapshot: &Snapshot) -> Overview {
         Some(false) => no,
         None => text::UNKNOWN,
     };
-    let mut runtime = row(text::RUNTIME, text::NOT_ESTIMATED);
-    if snapshot.history == HistoryState::Saving {
-        runtime = runtime.note(text::NO_FORECAST);
-    }
+    let runtime = row(text::RUNTIME, text::NOT_ESTIMATED);
     Overview {
         percent,
         charging: state == ChargeState::Charging,
@@ -237,7 +229,7 @@ fn health_card(battery: &BatteryView) -> HealthCard {
     let (health, note) = match battery.health {
         // A battery cannot be healthier than new: a reading above design is within the
         // gauge's error, so it shows as 100% with a note.
-        Some(h) if h.above_design() => (Some("100%".to_owned()), text::ABOVE_DESIGN),
+        Some(h) if h.above_design() => (Some("100%".to_owned()), ""),
         Some(h) => (Some(format::permille(h.permille())), ""),
         None if facts.relative => (None, text::HEALTH_RELATIVE),
         None => (None, text::HEALTH_MISSING),
@@ -368,7 +360,7 @@ mod tests {
         assert_eq!(health[0].title, "L22B4PE0");
         assert_eq!(health[0].health.as_deref(), Some("100%"));
         assert_eq!(health[0].capacity_permille, Some(1_000));
-        assert_eq!(health[0].note, text::ABOVE_DESIGN);
+        assert_eq!(health[0].note, "");
         assert_eq!(value(&health[0].rows, text::CHEMISTRY), "Lithium polymer");
         assert_eq!(value(&health[0].rows, text::CYCLES), "215");
     }
@@ -387,7 +379,7 @@ mod tests {
             .iter()
             .find(|r| r.label == text::POWER)
             .unwrap();
-        assert_eq!(power.note, Some(text::HELD));
+        assert_eq!(power.note, None);
         assert_eq!(overview.state, text::PLUGGED);
     }
 

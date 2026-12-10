@@ -17,10 +17,10 @@ power plan (`ESBATTTHRESHOLD` in the energy saver group, on battery). The switch
   `PowerSetActiveScheme` with the same plan so Windows applies it at once, then a readback.
   Both work without administrator rights.
 
-The page says what the switch does in plain words: on means on whenever the laptop runs on
-battery; plugged in, Windows keeps battery saver off. The current state next to it comes
-from `GetSystemPowerStatus`, so a battery saver turned on from the quick settings shows as
-on, and the switch shows the level.
+The switch shows On when the level is 100%. The badge next to it shows whether battery
+saver is on now, from `GetSystemPowerStatus`, so one turned on from the quick settings
+shows as on while the switch shows Off. The owner asked for the row without explanations;
+README says what On does.
 
 ## Alternatives rejected
 
@@ -45,6 +45,6 @@ on, and the switch shows the level.
 
 The level is the user's own setting in their own plan, writable by any program they run,
 so the app gains no privilege. The risk is a changed plan the user did not expect. Hence
-writes only on a click, the readback, the kept level, and a note that says what changed.
+writes only on a click, the readback and the kept level.
 Tests read the level only; one opt-in test (`--ignored`) writes the level it read and reads
 it back.

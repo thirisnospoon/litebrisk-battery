@@ -55,8 +55,8 @@ signal to read again.
 - The driver is missing, refuses to open, or lacks function 11: no row.
 - The state reads as something other than the three modes: shown as unknown, not changed.
 - Lenovo Vantage or the ITS service sets its own mode later (Vantage is known to switch
-  the mode back): the page shows the firmware's state as it reads it and says that
-  Lenovo's software may change it; we do not fight it.
+  the mode back): the page shows the firmware's state as it reads it; we do not
+  fight it. README says so.
 - The next Fn+Q steps from the service's idea of the mode, not ours: the user sees the
   next mode in Lenovo's order from there.
 - The driver call blocks: it runs on a background thread; the window does not wait for it.

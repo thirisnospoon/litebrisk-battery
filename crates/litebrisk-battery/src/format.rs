@@ -1,6 +1,15 @@
 //! Numbers as people read them.
 
 /// Milliwatt-hours as watt-hours, one decimal: "34.8 Wh".
+/// A size in bytes, in MB with one decimal (KB below 1 MB).
+pub(crate) fn bytes(n: u64) -> String {
+    if n < 1_000_000 {
+        format!("{} KB", n.div_ceil(1_000))
+    } else {
+        format!("{:.1} MB", n as f64 / 1e6)
+    }
+}
+
 pub(crate) fn wh(mwh: u32) -> String {
     format!("{:.1} Wh", f64::from(mwh) / 1000.0)
 }
