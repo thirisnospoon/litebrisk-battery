@@ -6,9 +6,9 @@ the pull request makes the case for raising it.
 
 | Measure | Limit | Measured 2026-12-10 |
 |---|---|---|
-| `litebrisk-battery.exe` size | 20 MB | 7.7 MB |
-| Process start to visible window, median | 500 ms | 206 ms |
-| Idle private working set, 5 s after start | 80 MB | 20.4 MB |
+| `litebrisk-battery.exe` size | 20 MB | 7.9 MB |
+| Process start to visible window, median | 500 ms | 198 ms |
+| Idle private working set, 5 s after start | 80 MB | 21.0 MB |
 | CPU time over 10 s, window visible | 20 ms | 0 ms |
 | Idle CPU time over 10 s, window hidden | 20 ms | 0 ms |
 | Private working set with a year of history open | 100 MB | not measured yet |

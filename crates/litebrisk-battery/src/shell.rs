@@ -1,5 +1,6 @@
 //! The main window: navigation on the left, the current place on the right.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -10,19 +11,23 @@ use domain::Program;
 use domain::Timestamp;
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render,
-    RenderImage, SharedString, Styled, Subscription, Window, div, img, prelude::FluentBuilder, px,
+    RenderImage, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, img,
+    prelude::FluentBuilder, px,
 };
+use platform::mode::{ModeWatch, PowerMode};
 use platform::tray::{MenuItem, Tray, TrayEvent};
 use platform::window::VisibilityWatch;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use store::{Db, Level, Log, Settings, SettingsWriter};
 
 use crate::apps::{self, Apps, BusyRow, Period, Recorded};
+use crate::chart::{self, Chart};
 use crate::live::Receiver;
 use crate::model::{self, Empty, HealthCard, Model, Notice, Overview};
 use crate::theme::{Theme, UI_FONT};
 use crate::widgets::{
-    choice, figure, nav_item, primary_button, secondary, share_bar, switch, title,
+    battery_gauge, capacity_bar, charge_chart, choice, figure, nav_item, primary_button, secondary,
+    share_bar, switch, title,
 };
 use crate::{
     FocusNext, FocusPrevious, ShowDiagnostics, ShowHealth, ShowHistory, ShowOverview, ShowProfiles,
@@ -125,6 +130,15 @@ pub(crate) struct Shell {
     settings_writer: Arc<SettingsWriter>,
     /// Counts settings changes, so an older save never replaces a newer one.
     settings_changes: u64,
+    power_mode: ModeState,
+    on_ac: Option<bool>,
+    /// Whether the window can be seen; pages ask the database only then.
+    shown: Rc<Cell<bool>>,
+    /// The charge over the last day; `None` until the first answer.
+    charge: Option<Chart>,
+    charge_asked: u64,
+    charge_at: Option<Instant>,
+    _mode_watch: Option<ModeWatch>,
     _visibility: Option<VisibilityWatch>,
     _appearance: Subscription,
     _lock: store::FolderLock,
@@ -152,12 +166,15 @@ impl Shell {
             Err(e) => (None, Some(e)),
         };
         // Polling runs only while the window can be seen.
+        let shown = Rc::new(Cell::new(true));
         let visibility = collector.as_ref().and_then(|c| {
             let weak: Weak<Collector> = Rc::downgrade(c);
             let hwnd = hwnd(window)?;
-            VisibilityWatch::start(hwnd, move |shown| {
+            let flag = shown.clone();
+            VisibilityWatch::start(hwnd, move |visible| {
+                flag.set(visible);
                 if let Some(c) = weak.upgrade() {
-                    c.set_visible(shown);
+                    c.set_visible(visible);
                 }
             })
             .inspect_err(|_| log.write(Level::Warn, "window: visibility watch failed"))
@@ -228,6 +245,20 @@ impl Shell {
             })
             .detach();
         }
+        let (mode_events, mut mode_inbox) = futures::channel::mpsc::unbounded();
+        let mode_watch = ModeWatch::start(move |_| {
+            let _ = mode_events.unbounded_send(());
+        })
+        .inspect_err(|_| log.write(Level::Warn, "power mode: watch failed"))
+        .ok();
+        cx.spawn(async move |this, cx| {
+            while futures::StreamExt::next(&mut mode_inbox).await.is_some() {
+                if this.update(cx, |this, cx| this.read_mode(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let hwnd = hwnd(window);
         let mut shell = Self {
             theme: Theme::for_system(window.appearance()),
@@ -259,6 +290,13 @@ impl Shell {
             settings_problem,
             settings_writer: Arc::new(SettingsWriter::new(settings_file)),
             settings_changes: 0,
+            power_mode: ModeState::default(),
+            on_ac: None,
+            charge: None,
+            charge_asked: 0,
+            shown,
+            charge_at: None,
+            _mode_watch: mode_watch,
             _visibility: visibility,
             _appearance: appearance,
             _lock: lock,
@@ -400,6 +438,10 @@ impl Shell {
         let notices = model::notices(Some(snapshot));
         let busy = apps::busy(&snapshot.heavy);
         self.notify_busy(snapshot, cx);
+        if snapshot.on_ac != self.on_ac {
+            self.on_ac = snapshot.on_ac;
+            cx.notify();
+        }
         let tooltip = match &model {
             Model::Ready { overview, .. } => text::tooltip(overview.percent, overview.state),
             Model::Empty(_) => text::APP.to_owned(),
@@ -415,6 +457,16 @@ impl Shell {
             self.notices = notices;
             self.busy = busy;
             cx.notify();
+        }
+        if !self.shown.get() {
+            return;
+        }
+        if self.place == Place::Overview
+            && self
+                .charge_at
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(60))
+        {
+            self.ask_charge(cx);
         }
         if self.place == Place::History
             && self
@@ -495,6 +547,9 @@ impl Shell {
             if place == Place::History {
                 self.ask_apps(cx);
             }
+            if place == Place::Overview {
+                self.ask_charge(cx);
+            }
             cx.notify();
         }
     }
@@ -554,11 +609,19 @@ impl Shell {
             (Place::Diagnostics, _) => placeholder(t, text::DIAGNOSTICS, text::DIAGNOSTICS_EMPTY),
             (Place::Settings, _) => self.settings_page(cx),
             (place, Model::Empty(empty)) => self.empty(place, empty),
-            (Place::Overview, Model::Ready { overview, .. }) => overview_page(t, overview),
+            (Place::Overview, Model::Ready { overview, .. }) => div()
+                .flex()
+                .flex_col()
+                .child(overview_page(t, overview, self.charge_section()))
+                .child(self.mode_section(cx))
+                .into_any_element(),
             (Place::Health, Model::Ready { health, .. }) => health_page(t, health),
         };
         div()
+            // One scroll position per place, so each page opens at its top.
+            .id(self.place.label())
             .size_full()
+            .overflow_y_scroll()
             .px(px(32.))
             .py(px(24.))
             // Lines of prose stay short enough to read.
@@ -709,6 +772,254 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Asks the database for the charge over the last day, off the window's thread.
+    fn ask_charge(&mut self, cx: &mut Context<Self>) {
+        let Some(db) = self.db.clone() else {
+            return;
+        };
+        self.charge_asked += 1;
+        self.charge_at = Some(Instant::now());
+        let asked = self.charge_asked;
+        let answer = cx.background_executor().spawn(async move {
+            let to = now();
+            let from =
+                Timestamp::from_unix_ms(to.unix_ms().saturating_sub(
+                    chart::SPAN.as_millis() as i64 + chart::BUCKET.as_millis() as i64,
+                ));
+            let points = db.charge_points(from, to, chart::BUCKET)?;
+            Ok::<_, store::DbError>(chart::chart(&points, to.unix_ms()))
+        });
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.charge_asked != asked {
+                    return;
+                }
+                let chart = match answer {
+                    Ok(chart) => chart,
+                    Err(e) => {
+                        this.log.write(
+                            Level::Warn,
+                            &format!("history: charge chart ({})", e.class()),
+                        );
+                        Chart::default()
+                    }
+                };
+                if this.charge.as_ref() != Some(&chart) {
+                    this.charge = Some(chart);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn charge_section(&self) -> AnyElement {
+        let t = &self.theme;
+        let Some(chart) = &self.charge else {
+            return div().into_any_element();
+        };
+        let body = if chart.is_empty() {
+            div()
+                .h(px(40.))
+                .child(secondary(t, text::CHART_EMPTY))
+                .into_any_element()
+        } else {
+            charge_chart(t, chart.clone()).into_any_element()
+        };
+        div()
+            .pt(px(8.))
+            .pb(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(text::LAST_DAY),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(div().size(px(10.)).rounded(px(2.)).bg(t.plugged))
+                            .child(secondary(t, text::PLUGGED_IN_LEGEND)),
+                    ),
+            )
+            .child(body)
+            .into_any_element()
+    }
+
+    /// Reads the power mode off the window's thread; the answer replaces what is shown.
+    fn read_mode(&mut self, cx: &mut Context<Self>) {
+        self.power_mode.asked += 1;
+        let asked = self.power_mode.asked;
+        let read = cx.background_executor().spawn(async move {
+            (
+                platform::mode::current().ok().flatten(),
+                platform::mode::can_change(),
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let (mode, can_change) = read.await;
+            let _ = this.update(cx, |this, cx| {
+                let state = &mut this.power_mode;
+                if state.asked != asked {
+                    return;
+                }
+                if state.mode != mode || state.can_change != can_change {
+                    // A change from elsewhere ends what Undo and the readback refer to.
+                    if state.mode.is_some() && state.pending.is_none() {
+                        state.previous = None;
+                        state.did_not_hold = None;
+                    }
+                    state.mode = mode;
+                    state.can_change = can_change;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Sets the power mode and reads it back (docs/adr/0006-power-mode.md).
+    fn choose_mode(&mut self, mode: PowerMode, undo: bool, cx: &mut Context<Self>) {
+        let state = &mut self.power_mode;
+        if state.mode == Some(mode) || state.pending.is_some() {
+            return;
+        }
+        let before = state.mode;
+        state.pending = Some(mode);
+        state.asked += 1;
+        let asked = state.asked;
+        let written = cx.background_executor().spawn(async move {
+            platform::mode::set(mode)?;
+            platform::mode::current()
+        });
+        cx.spawn(async move |this, cx| {
+            let result = written.await;
+            let _ = this.update(cx, |this, cx| {
+                let state = &mut this.power_mode;
+                state.pending = None;
+                match result {
+                    Ok(now) => {
+                        if state.asked == asked {
+                            state.mode = now;
+                        }
+                        state.did_not_hold = (now != Some(mode)).then_some(mode);
+                        state.previous = if undo || now != Some(mode) {
+                            None
+                        } else {
+                            before
+                        };
+                        this.log.write(
+                            Level::Info,
+                            if now == Some(mode) {
+                                "power mode: changed"
+                            } else {
+                                "power mode: change did not hold"
+                            },
+                        );
+                    }
+                    Err(e) => {
+                        state.did_not_hold = Some(mode);
+                        this.log.write(
+                            Level::Warn,
+                            &format!("power mode: set failed ({:?})", e.kind()),
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn mode_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = &self.theme;
+        let state = &self.power_mode;
+        let Some(current) = state.mode else {
+            return div().into_any_element();
+        };
+        let buttons = div()
+            .flex()
+            .gap(px(4.))
+            .children(PowerMode::ALL.into_iter().map(|m| {
+                let label = text::power_mode(m);
+                if state.can_change {
+                    choice(
+                        label,
+                        label,
+                        current == m,
+                        t,
+                        cx.listener(move |this, _, _, cx| this.choose_mode(m, false, cx)),
+                    )
+                } else {
+                    choice(label, label, current == m, t, |_, _, _| {})
+                }
+            }));
+        let source = match self.on_ac {
+            Some(true) => text::MODE_ON_AC,
+            Some(false) => text::MODE_ON_BATTERY,
+            None => text::MODE_SOURCE_UNKNOWN,
+        };
+        div()
+            .pt(px(24.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(text::POWER_MODE),
+                    )
+                    .child(buttons),
+            )
+            .child(secondary(t, source))
+            .when_some(state.did_not_hold, |d, m| {
+                d.child(problem(t, text::mode_did_not_hold(m, state.mode)))
+            })
+            .when_some(state.previous, |d, previous| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(secondary(t, text::mode_changed_from(previous)))
+                        .child(choice(
+                            "mode-undo",
+                            text::UNDO,
+                            false,
+                            t,
+                            cx.listener(move |this, _, _, cx| this.choose_mode(previous, true, cx)),
+                        )),
+                )
+            })
+            .when(!state.can_change, |d| {
+                d.child(secondary(t, text::MODE_READ_ONLY))
+                    .child(div().flex().child(choice(
+                        "mode-settings",
+                        text::OPEN_POWER_SETTINGS,
+                        false,
+                        t,
+                        |_, _, cx| cx.open_url(WINDOWS_POWER_SETTINGS),
+                    )))
+            })
+            .into_any_element()
+    }
+
     fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
         change(&mut self.settings);
         self.settings_changes += 1;
@@ -797,6 +1108,23 @@ const MENU_EXIT: u32 = 2;
 /// A program is the subject of a notification at most this often (docs/adr/0004-app-usage.md).
 const NOTIFY_AGAIN_AFTER: Duration = Duration::from_secs(3 * 3600);
 
+/// The Windows power mode as last read, and what the user did with it.
+#[derive(Debug, Default)]
+struct ModeState {
+    mode: Option<PowerMode>,
+    can_change: bool,
+    /// A mode being written now.
+    pending: Option<PowerMode>,
+    /// The mode before the user's last change, for Undo.
+    previous: Option<PowerMode>,
+    /// A mode the user picked that Windows did not keep.
+    did_not_hold: Option<PowerMode>,
+    /// Counts reads, so an older answer never replaces a newer one.
+    asked: u64,
+}
+
+const WINDOWS_POWER_SETTINGS: &str = "ms-settings:powersleep";
+
 /// The Settings page where Windows shows its own per-app battery use.
 const WINDOWS_BATTERY_USAGE: &str = "ms-settings:batterysaver-usagedetails";
 
@@ -852,7 +1180,7 @@ fn placeholder(t: &Theme, name: &'static str, body: &'static str) -> AnyElement 
         .into_any_element()
 }
 
-fn overview_page(t: &Theme, overview: &Overview) -> AnyElement {
+fn overview_page(t: &Theme, overview: &Overview, chart: AnyElement) -> AnyElement {
     let percent = overview
         .percent
         .map_or_else(|| text::UNKNOWN.to_owned(), |p| format!("{p}%"));
@@ -864,18 +1192,31 @@ fn overview_page(t: &Theme, overview: &Overview) -> AnyElement {
         .child(
             div()
                 .pt(px(16.))
-                .pb(px(8.))
+                .pb(px(16.))
                 .flex()
-                .items_baseline()
-                .gap(px(16.))
+                .items_center()
+                .gap(px(24.))
+                .child(battery_gauge(t, overview.percent, overview.charging))
                 .child(
                     div()
-                        .text_size(px(40.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(percent),
-                )
-                .child(div().text_size(px(16.)).child(overview.state)),
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(px(40.))
+                                .line_height(px(44.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(percent),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(16.))
+                                .text_color(t.text_muted)
+                                .child(overview.state),
+                        ),
+                ),
         )
+        .child(chart)
         .child(
             div().flex().flex_col().children(
                 overview
@@ -915,6 +1256,17 @@ fn health_page(t: &Theme, cards: &[HealthCard]) -> AnyElement {
                         )
                         .child(div().text_size(px(16.)).child(card.title.clone())),
                 )
+                .when_some(card.capacity_permille, |d, permille| {
+                    d.child(
+                        div()
+                            .pt(px(12.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(capacity_bar(t, permille))
+                            .child(secondary(t, text::capacity_bar_note(permille))),
+                    )
+                })
                 .when(!card.note.is_empty(), |d| {
                     d.child(div().pb(px(8.)).child(secondary(t, card.note)))
                 })

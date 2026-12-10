@@ -28,6 +28,8 @@ pub(crate) struct Theme {
     pub(crate) warning_bg: Hsla,
     pub(crate) error: Hsla,
     pub(crate) error_bg: Hsla,
+    /// Behind the parts of a chart when the laptop was plugged in.
+    pub(crate) plugged: Hsla,
 }
 
 impl Theme {
@@ -49,6 +51,7 @@ impl Theme {
             warning_bg: rgb(0xfff4d6).into(),
             error: rgb(0xc62828).into(),
             error_bg: rgb(0xfde8e8).into(),
+            plugged: rgb(0xe3efe9).into(),
         }
     }
 
@@ -70,6 +73,7 @@ impl Theme {
             warning_bg: rgb(0x3d3423).into(),
             error: rgb(0xf75464).into(),
             error_bg: rgb(0x392123).into(),
+            plugged: rgb(0x223a31).into(),
         }
     }
 

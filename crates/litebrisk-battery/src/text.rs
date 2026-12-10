@@ -92,6 +92,56 @@ pub(crate) const BUSY_HINT: &str = "On battery that shortens the time left.";
 pub(crate) const DONT_NOTIFY: &str = "Don't notify";
 pub(crate) const NOTIFY_AGAIN: &str = "Notify again";
 pub(crate) const TRAY_OPEN: &str = "Open";
+pub(crate) const POWER_MODE: &str = "Power mode";
+pub(crate) const LAST_DAY: &str = "Last 24 hours";
+pub(crate) const PLUGGED_IN_LEGEND: &str = "Plugged in";
+pub(crate) const CHART_EMPTY: &str = "The chart fills in as readings are kept.";
+pub(crate) const CHART_START: &str = "24 h ago";
+pub(crate) const CHART_MIDDLE: &str = "12 h ago";
+pub(crate) const CHART_END: &str = "Now";
+pub(crate) fn capacity_bar_note(permille: u32) -> &'static str {
+    if permille > 1_000 {
+        "The mark is the design capacity; the bar is what the battery holds when full today."
+    } else {
+        "The bar is the design capacity; the fill is what the battery holds when full today."
+    }
+}
+pub(crate) const MODE_ON_BATTERY: &str = "Used on battery. Windows keeps another mode for \
+     when the laptop is plugged in.";
+pub(crate) const MODE_ON_AC: &str = "Used while plugged in. Windows keeps another mode for \
+     battery power.";
+pub(crate) const MODE_SOURCE_UNKNOWN: &str = "Used for the power source in use now.";
+pub(crate) const MODE_READ_ONLY: &str = "The power mode cannot be changed from here: the \
+     active power plan has no power mode, or this version of Windows does not allow it.";
+pub(crate) const OPEN_POWER_SETTINGS: &str = "Open power settings";
+pub(crate) const UNDO: &str = "Undo";
+
+pub(crate) fn power_mode(mode: platform::mode::PowerMode) -> &'static str {
+    use platform::mode::PowerMode;
+    match mode {
+        PowerMode::Efficiency => "Best power efficiency",
+        PowerMode::Balanced => "Balanced",
+        PowerMode::Performance => "Best performance",
+    }
+}
+
+pub(crate) fn mode_did_not_hold(
+    asked: platform::mode::PowerMode,
+    kept: Option<platform::mode::PowerMode>,
+) -> String {
+    match kept {
+        Some(kept) => format!(
+            "{} was not applied: Windows kept {}.",
+            power_mode(asked),
+            power_mode(kept)
+        ),
+        None => format!("{} was not applied.", power_mode(asked)),
+    }
+}
+
+pub(crate) fn mode_changed_from(previous: platform::mode::PowerMode) -> String {
+    format!("Changed from {}.", power_mode(previous))
+}
 pub(crate) const SETTINGS: &str = "Settings";
 pub(crate) const KEEP_IN_TRAY: &str = "Keep running in the notification area when closed";
 pub(crate) const KEEP_IN_TRAY_NOTE: &str = "The battery is still watched and busy programs \

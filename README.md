@@ -27,7 +27,7 @@ battery and power interfaces, and tells you in plain words what it found: how mu
 battery holds compared to when it was new, how fast it is charging or draining, and what
 the power settings are doing. No account, no services, no network. The app is written in
 Rust on [GPUI](https://www.gpui.rs/), the GPU-rendered UI framework behind the Zed editor.
-It is a 7.7 MB executable that idles at about 20 MB of memory and no CPU. A battery app
+It is an 8 MB executable that idles at about 20 MB of memory and no CPU. A battery app
 that drains the battery would be a bit embarrassing, so we measure.
 
 > [!WARNING]
@@ -62,9 +62,14 @@ services.
 ## What it does today
 
 - Overview: the charge in percent and watt-hours, whether the battery is charging, the
-  power going in or out, the power source and battery saver.
-- Health: the battery's full-charge capacity against its design capacity, wear, charge
-  cycles, chemistry and manufacturer, for each battery in the machine.
+  power going in or out, the power source and battery saver, and a chart of the charge
+  over the last 24 hours with the time plugged in shaded. Gaps where the laptop slept stay
+  gaps; we do not draw a line through readings nobody took.
+- The Windows 11 power mode (Best power efficiency, Balanced, Best performance) for the
+  power source in use, switched from Overview, read back after the change, with Undo.
+  The same switch Windows has in Settings, one click closer.
+- Health: the battery's full-charge capacity against its design capacity, drawn as a bar,
+  wear, charge cycles, chemistry and manufacturer, for each battery in the machine.
 - Programs on battery: which programs did the processor and graphics work while the
   laptop ran on battery, over the last 24 hours, 7 days or 30 days. It is a share of the
   work, not watts, because Windows does not measure watts per program and we would rather
@@ -79,8 +84,8 @@ services.
 
 ### What it does not do (yet)
 
-- No charts, discharge sessions or runtime forecast yet. The readings they need are
-  already being kept.
+- No discharge sessions, runtime forecast or longer charts yet. The readings they need
+  are already being kept.
 - No power profiles yet.
 - No charge limit, fan or overclocking controls, and no writes to the laptop's embedded
   controller. Nobody wants a battery app to be the reason the fan stopped.
@@ -93,9 +98,9 @@ Radeon 680M, 28 GB RAM, with an empty data folder.
 
 | Metric | Measured | Limit checked in CI |
 |---|---|---|
-| `litebrisk-battery.exe` size | 7.7 MB | 20 MB |
-| Startup, process start to visible window | 0.21 s | 0.5 s |
-| App process, idle, private working set | 20.4 MB | 80 MB |
+| `litebrisk-battery.exe` size | 7.9 MB | 20 MB |
+| Startup, process start to visible window | 0.20 s | 0.5 s |
+| App process, idle, private working set | 21.0 MB | 80 MB |
 | CPU over 10 s, window hidden | 0 ms | 20 ms |
 | CPU over 10 s, window visible, battery read every 2 s | 0 ms | 20 ms |
 

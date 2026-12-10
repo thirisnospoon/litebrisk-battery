@@ -2,11 +2,12 @@
 //! text, 6 px corners. Each takes the theme it draws with.
 
 use gpui::{
-    App, ClickEvent, Div, ElementId, FontWeight, InteractiveElement, ParentElement, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
-    transparent_black,
+    App, Bounds, ClickEvent, Div, ElementId, FontWeight, InteractiveElement, ParentElement,
+    PathBuilder, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div,
+    fill, point, prelude::FluentBuilder, px, size, transparent_black,
 };
 
+use crate::chart::{Chart, Point};
 use crate::text;
 use crate::theme::Theme;
 
@@ -235,5 +236,179 @@ pub(crate) fn switch(
                 .text_size(px(12.))
                 .text_color(theme.text_muted)
                 .child(if on { text::ON } else { text::OFF }),
+        )
+}
+
+/// A battery drawn filled to its charge, with the terminal on the right. The percentage is
+/// always written next to it.
+pub(crate) fn battery_gauge(theme: &Theme, percent: Option<u32>, charging: bool) -> Div {
+    let level = percent.map_or(0., |p| p.min(100) as f32 / 100.);
+    let fill = match percent {
+        Some(p) if p <= 15 && !charging => theme.warning,
+        _ => theme.fill,
+    };
+    let (width, height) = (112., 52.);
+    div()
+        .flex()
+        .items_center()
+        .flex_none()
+        .child(
+            div()
+                .w(px(width))
+                .h(px(height))
+                .p(px(4.))
+                .rounded(px(8.))
+                .border_2()
+                .border_color(theme.text_muted)
+                .child(
+                    div()
+                        .h_full()
+                        .w(px((width - 12.) * level))
+                        .rounded(px(4.))
+                        .bg(fill),
+                ),
+        )
+        .child(
+            div()
+                .w(px(5.))
+                .h(px(18.))
+                .rounded_r(px(3.))
+                .bg(theme.text_muted),
+        )
+}
+
+/// The battery's full-charge capacity against its design capacity: the track is the design
+/// capacity, the fill what is left of it. Above design, the track is full and a mark shows
+/// where the design capacity ends.
+pub(crate) fn capacity_bar(theme: &Theme, permille: u32) -> Div {
+    const WIDTH: f32 = 360.;
+    let above = permille > 1_000;
+    let filled = if above {
+        WIDTH
+    } else {
+        WIDTH * permille as f32 / 1_000.
+    };
+    let design_at = if above {
+        WIDTH * 1_000. / permille as f32
+    } else {
+        WIDTH
+    };
+    div()
+        .relative()
+        .w(px(WIDTH))
+        .h(px(12.))
+        .rounded(px(6.))
+        .bg(theme.selected)
+        .child(div().h_full().w(px(filled)).rounded(px(6.)).bg(theme.fill))
+        .when(above, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top(px(-3.))
+                    .left(px(design_at - 1.))
+                    .w(px(2.))
+                    .h(px(18.))
+                    .bg(theme.text),
+            )
+        })
+}
+
+/// The charge over the last day: a line with the area under it, the time plugged in shaded
+/// behind, gridlines at 0, 50 and 100%, and their labels. Gaps in the readings stay gaps.
+pub(crate) fn charge_chart(theme: &Theme, chart: Chart) -> Div {
+    const HEIGHT: f32 = 140.;
+    let (line, area, grid, plugged) = (
+        theme.fill,
+        theme.fill.opacity(0.16),
+        theme.divider,
+        theme.plugged,
+    );
+    let plot = canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let (x0, y0) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let at = |p: &Point| point(px(x0 + p.x * w), px(y0 + (1. - p.charge) * h));
+            for l in &chart.lines {
+                for pair in l.windows(2) {
+                    if pair[0].on_ac {
+                        let left = x0 + pair[0].x * w;
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(px(left), px(y0)),
+                                size(px((pair[1].x - pair[0].x) * w), px(h)),
+                            ),
+                            plugged,
+                        ));
+                    }
+                }
+            }
+            for level in [0., 0.5, 1.] {
+                let y = y0 + (1. - level) * h;
+                window.paint_quad(fill(
+                    Bounds::new(point(px(x0), px(y.min(y0 + h - 1.))), size(px(w), px(1.))),
+                    grid,
+                ));
+            }
+            for l in chart.lines.iter().filter(|l| l.len() >= 2) {
+                let mut shape = PathBuilder::fill();
+                shape.move_to(point(px(x0 + l[0].x * w), px(y0 + h)));
+                for p in l {
+                    shape.line_to(at(p));
+                }
+                shape.line_to(point(px(x0 + l[l.len() - 1].x * w), px(y0 + h)));
+                shape.close();
+                if let Ok(path) = shape.build() {
+                    window.paint_path(path, area);
+                }
+                let mut stroke = PathBuilder::stroke(px(2.));
+                stroke.move_to(at(&l[0]));
+                for p in &l[1..] {
+                    stroke.line_to(at(p));
+                }
+                if let Ok(path) = stroke.build() {
+                    window.paint_path(path, line);
+                }
+            }
+        },
+    )
+    .flex_1()
+    .h(px(HEIGHT));
+    let axis = |text: &'static str| {
+        div()
+            .text_size(px(11.))
+            .text_color(theme.text_muted)
+            .child(text)
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            div()
+                .flex()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .w(px(32.))
+                        .h(px(HEIGHT))
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .items_end()
+                        .child(axis("100%"))
+                        .child(axis("50%"))
+                        .child(axis("0%")),
+                )
+                .child(plot),
+        )
+        .child(
+            div()
+                .pl(px(40.))
+                .flex()
+                .justify_between()
+                .child(axis(text::CHART_START))
+                .child(axis(text::CHART_MIDDLE))
+                .child(axis(text::CHART_END)),
         )
 }

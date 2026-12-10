@@ -41,6 +41,7 @@ pub(crate) enum Empty {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Overview {
     pub(crate) percent: Option<u32>,
+    pub(crate) charging: bool,
     pub(crate) state: &'static str,
     pub(crate) rows: Vec<Row>,
 }
@@ -48,6 +49,8 @@ pub(crate) struct Overview {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HealthCard {
     pub(crate) title: String,
+    /// Full-charge capacity against design, in tenths of a percent, for the bar.
+    pub(crate) capacity_permille: Option<u32>,
     pub(crate) health: Option<String>,
     pub(crate) note: &'static str,
     pub(crate) rows: Vec<Row>,
@@ -186,6 +189,7 @@ fn overview(snapshot: &Snapshot) -> Overview {
     }
     Overview {
         percent,
+        charging: state == ChargeState::Charging,
         state: match state {
             ChargeState::Charging => text::CHARGING,
             ChargeState::Discharging => text::ON_BATTERY,
@@ -274,6 +278,7 @@ fn health_card(battery: &BatteryView) -> HealthCard {
     HealthCard {
         title: device_text(facts.device_name.as_deref())
             .unwrap_or_else(|| text::BATTERY.to_owned()),
+        capacity_permille: battery.health.map(|h| h.permille()),
         health,
         note,
         rows,
