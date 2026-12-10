@@ -88,7 +88,7 @@ fn main() {
     }
     println!(
         "power mode: {:?}, can change: {}",
-        platform::mode::current(),
+        platform::mode::read(None),
         platform::mode::can_change()
     );
 }

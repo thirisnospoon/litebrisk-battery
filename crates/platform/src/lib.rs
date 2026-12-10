@@ -16,10 +16,12 @@ compile_error!("Litebrisk Battery runs on Windows only for now; see docs/archite
 mod handle;
 
 pub mod battery;
+pub mod lenovo;
 pub mod mode;
 pub mod notify;
 pub mod power;
 pub mod process;
+pub mod saver;
 pub mod tray;
 pub mod usage;
 pub mod window;
