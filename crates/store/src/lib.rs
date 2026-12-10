@@ -1,14 +1,17 @@
 //! The data folder and the history database (docs/adr/0003-storage.md).
 
+mod atomic;
 mod db;
 mod folder;
 mod lock;
 mod log;
+mod settings;
 
-pub use db::{Batch, Db, DbError, Registered, StoredBattery};
+pub use db::{Batch, Db, DbError, Registered, StoredBattery, USAGE_KEPT};
 pub use folder::{DataFolder, Environment, FolderError, Source};
 pub use lock::{FolderLock, LockError};
 pub use log::{Level, Log};
+pub use settings::{Loaded, Settings, SettingsError, SettingsProblem, SettingsWriter};
 
 #[cfg(test)]
 pub(crate) mod test_dir {

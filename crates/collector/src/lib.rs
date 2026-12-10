@@ -7,6 +7,7 @@
 
 mod hub;
 mod source;
+mod usage;
 mod watch;
 mod windows;
 
@@ -23,9 +24,10 @@ use std::time::Duration;
 use domain::{BatteryFacts, BatteryId, Health, Sample};
 
 pub use source::{
-    Cancel, Clock, Device, DeviceError, History, Identity, PowerHandler, Provider, SystemClock,
-    WaitHandle, Waiter,
+    Cancel, Clock, Device, DeviceError, History, Identity, PowerHandler, ProcessReading, Processes,
+    Provider, SystemClock, WaitHandle, Waiter,
 };
+pub use usage::Heavy;
 pub use windows::SystemProvider;
 
 /// How often things happen. The defaults are the ones in the ADRs; tests shorten them.
@@ -47,6 +49,8 @@ pub struct Config {
     pub information_every: Duration,
     /// Unwritten readings kept while the database refuses writes; older ones are dropped.
     pub max_unwritten: usize,
+    /// Reading programs' times while on battery (docs/adr/0004-app-usage.md).
+    pub usage_every: Duration,
 }
 
 impl Default for Config {
@@ -60,12 +64,13 @@ impl Default for Config {
             information_every: Duration::from_secs(600),
             // Ten minutes of readings from two batteries polled every 2 s.
             max_unwritten: 600,
+            usage_every: Duration::from_secs(60),
         }
     }
 }
 
 /// What the window shows. A new one is published after every change.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     pub batteries: Vec<BatteryView>,
     /// `None` until the system says.
@@ -74,6 +79,8 @@ pub struct Snapshot {
     pub history: HistoryState,
     /// Why the batteries could not be read, when they could not.
     pub problem: Option<String>,
+    /// Programs keeping the computer busy on battery for a while now.
+    pub heavy: Vec<Heavy>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

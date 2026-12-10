@@ -11,9 +11,10 @@ default:
 
 ```
 Litebrisk Battery\
-  history.sqlite3   batteries, samples and events, with -wal and -shm
+  history.sqlite3   batteries, samples, events and programs' work, with -wal and -shm
   app.lock          held while the app runs, so one copy uses the folder
-  settings.json     arrives with the first setting
+  settings.json     written whole and atomically; a file that cannot be read is kept
+                    aside as settings.invalid.json and the defaults are used
   logs\             rotated, capped at 5 MB
   reports\          powercfg output made on request
 ```

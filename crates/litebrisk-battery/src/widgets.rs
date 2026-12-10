@@ -3,9 +3,11 @@
 
 use gpui::{
     App, ClickEvent, Div, ElementId, FontWeight, InteractiveElement, ParentElement, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Window, div, px, transparent_black,
+    Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    transparent_black,
 };
 
+use crate::text;
 use crate::theme::Theme;
 
 /// A row in the navigation: focusable, clicked with the mouse or Enter, a ring shows focus.
@@ -121,5 +123,117 @@ pub(crate) fn figure(
                 .gap(px(2.))
                 .child(value)
                 .children(note.map(|n| secondary(theme, n))),
+        )
+}
+
+/// One of a few options side by side, such as a period; the chosen one is filled.
+pub(crate) fn choice(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    selected: bool,
+    theme: &Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let (hover, press, ring) = (theme.hover, theme.press, theme.focus_ring);
+    let item = div()
+        .id(id)
+        .tab_index(0)
+        .h(px(28.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(transparent_black())
+        .focus(move |s| s.border_color(ring))
+        .cursor_pointer()
+        .text_size(px(13.))
+        .on_click(on_click)
+        .child(label);
+    if selected {
+        item.bg(theme.selected).font_weight(FontWeight::SEMIBOLD)
+    } else {
+        item.hover(move |s| s.bg(hover))
+            .active(move |s| s.bg(press))
+    }
+}
+
+/// A horizontal bar filled to a share given in tenths of a percent. The number is always
+/// shown next to it: the bar is never the only cue.
+pub(crate) fn share_bar(theme: &Theme, permille: u32) -> Div {
+    let filled = permille.min(1_000) as f32 / 1_000.;
+    div()
+        .w(px(160.))
+        .h(px(8.))
+        .flex_none()
+        .rounded(px(4.))
+        .bg(theme.selected)
+        .child(
+            div()
+                .h_full()
+                .w(px(160. * filled))
+                .rounded(px(4.))
+                .bg(theme.fill),
+        )
+}
+
+/// A setting that is on or off: a box with a check mark, the label, and a line about what it
+/// does. The mark and the "On" or "Off" text carry the state, not the color alone.
+pub(crate) fn switch(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    note: &'static str,
+    on: bool,
+    theme: &Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let (hover, ring) = (theme.hover, theme.focus_ring);
+    let mark = div()
+        .size(px(18.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(if on { theme.fill } else { theme.text_muted })
+        .text_size(px(12.))
+        .text_color(theme.on_fill)
+        .when(on, |d| d.bg(theme.fill).child("\u{2713}"));
+    div()
+        .id(id)
+        .tab_index(0)
+        .flex()
+        .items_start()
+        .gap(px(12.))
+        .p(px(8.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(transparent_black())
+        .focus(move |s| s.border_color(ring))
+        .hover(move |s| s.bg(hover))
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(div().pt(px(2.)).child(mark))
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(label)
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.text_muted)
+                        .child(note),
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(theme.text_muted)
+                .child(if on { text::ON } else { text::OFF }),
         )
 }

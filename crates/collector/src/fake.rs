@@ -75,6 +75,9 @@ pub(crate) struct State {
     pub(crate) list_fails: bool,
     /// Every wait call so far, to tell a sleeping watch from a spinning one.
     pub(crate) waits: usize,
+    /// What reading the processes gives; reading fails while it is `None`.
+    pub(crate) processes: Option<crate::ProcessReading>,
+    pub(crate) process_reads: usize,
 }
 
 #[derive(Default)]
@@ -115,6 +118,11 @@ impl World {
         self.lock().waits
     }
 
+    /// How many times the processes were read.
+    pub(crate) fn lock_reads(&self) -> usize {
+        self.lock().process_reads
+    }
+
     /// Delivers a power notification as the system would.
     pub(crate) fn notify(&self, event: PowerEvent) {
         let handler = self.handler.lock().unwrap_or_else(|e| e.into_inner());
@@ -151,6 +159,23 @@ impl Provider for FakeProvider {
     fn subscribe(&mut self, handler: PowerHandler) -> io::Result<Box<dyn Send>> {
         *self.0.handler.lock().unwrap_or_else(|e| e.into_inner()) = Some(handler);
         Ok(Box::new(()))
+    }
+
+    fn processes(&mut self) -> Option<Box<dyn crate::Processes>> {
+        Some(Box::new(FakeProcesses(self.0.clone())))
+    }
+}
+
+struct FakeProcesses(Arc<World>);
+
+impl crate::Processes for FakeProcesses {
+    fn read(&mut self) -> io::Result<crate::ProcessReading> {
+        let mut state = self.0.lock();
+        state.process_reads += 1;
+        state
+            .processes
+            .clone()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::PermissionDenied))
     }
 }
 

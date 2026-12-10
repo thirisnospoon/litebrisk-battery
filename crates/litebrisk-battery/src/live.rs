@@ -58,6 +58,7 @@ mod tests {
             battery_saver: None,
             history: HistoryState::Unavailable(n.to_string()),
             problem: None,
+            heavy: Vec::new(),
         })
     }
 

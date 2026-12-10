@@ -7,7 +7,8 @@ use domain::{BatteryFacts, Fingerprint};
 use platform::battery::{self, Battery, Information, Status, Wait};
 
 use crate::source::{
-    Cancel, Device, DeviceError, Identity, PowerHandler, Provider, WaitHandle, Waiter,
+    Cancel, Device, DeviceError, Identity, PowerHandler, ProcessReading, Processes, Provider,
+    WaitHandle, Waiter,
 };
 
 /// The system batteries and power notifications of this machine.
@@ -37,6 +38,10 @@ impl Provider for SystemProvider {
 
     fn subscribe(&mut self, handler: PowerHandler) -> io::Result<Box<dyn Send>> {
         Ok(Box::new(platform::notify::subscribe(handler)?))
+    }
+
+    fn processes(&mut self) -> Option<Box<dyn Processes>> {
+        Some(Box::new(SystemProcesses { gpu: None }))
     }
 }
 
@@ -105,5 +110,33 @@ struct SystemWaiter {
 impl Waiter for SystemWaiter {
     fn wait(&mut self, wait: Wait) -> Result<Option<Status>, DeviceError> {
         self.waiter.wait(wait, &self.cancel.0).map_err(device_error)
+    }
+}
+
+/// This machine's processes. The GPU counters open on first use and are opened again after a
+/// failure, so a driver that publishes them late is still picked up.
+struct SystemProcesses {
+    gpu: Option<platform::usage::GpuCounters>,
+}
+
+impl Processes for SystemProcesses {
+    fn read(&mut self) -> io::Result<ProcessReading> {
+        let processes = platform::usage::processes()?;
+        if self.gpu.is_none() {
+            self.gpu = platform::usage::GpuCounters::open().ok();
+        }
+        let gpu = match self.gpu.as_mut().map(|g| g.read()) {
+            Some(Ok(gpu)) => Some(gpu),
+            Some(Err(_)) => {
+                self.gpu = None;
+                None
+            }
+            None => None,
+        };
+        Ok(ProcessReading {
+            processes,
+            gpu,
+            busy: platform::usage::system_busy().ok(),
+        })
     }
 }

@@ -6,9 +6,11 @@ mod fingerprint;
 mod health;
 mod record;
 mod time;
+mod usage;
 
 pub use charge::ChargeState;
 pub use fingerprint::Fingerprint;
 pub use health::Health;
 pub use record::{BatteryFacts, BatteryId, Event, EventKind, Sample, Trigger};
 pub use time::Timestamp;
+pub use usage::{AppTotal, AppUsage, MAX_PROGRAM, Program};

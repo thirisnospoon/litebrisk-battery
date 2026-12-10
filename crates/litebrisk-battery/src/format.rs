@@ -10,6 +10,29 @@ pub(crate) fn watts(mw: i32) -> String {
     format!("{:.1} W", f64::from(mw.unsigned_abs()) / 1000.0)
 }
 
+/// A length of time as "3 h 12 min", "12 min" or "under a minute".
+pub(crate) fn duration(ms: u64) -> String {
+    let minutes = ms / 60_000;
+    match (minutes / 60, minutes % 60) {
+        (0, 0) => "under a minute".to_owned(),
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+/// An executable name as people say it: "chrome.exe" is "chrome".
+pub(crate) fn program(name: &str) -> &str {
+    let lower = name
+        .len()
+        .checked_sub(4)
+        .filter(|&i| name.is_char_boundary(i));
+    match lower {
+        Some(i) if name[i..].eq_ignore_ascii_case(".exe") && i > 0 => &name[..i],
+        _ => name,
+    }
+}
+
 /// Tenths of a percent, one decimal: "101.9%".
 pub(crate) fn permille(p: u32) -> String {
     format!("{}.{}%", p / 10, p % 10)
@@ -75,6 +98,19 @@ mod tests {
             device_text(Some(&"й".repeat(100))).unwrap().chars().count(),
             48
         );
+    }
+
+    #[test]
+    fn durations_and_program_names() {
+        assert_eq!(duration(0), "under a minute");
+        assert_eq!(duration(12 * 60_000 + 5), "12 min");
+        assert_eq!(duration(3 * 3_600_000), "3 h");
+        assert_eq!(duration(3 * 3_600_000 + 12 * 60_000), "3 h 12 min");
+        assert_eq!(program("chrome.exe"), "chrome");
+        assert_eq!(program("Code.EXE"), "Code");
+        assert_eq!(program(".exe"), ".exe");
+        assert_eq!(program("ключ.exe"), "ключ");
+        assert_eq!(program("é"), "é");
     }
 
     #[test]

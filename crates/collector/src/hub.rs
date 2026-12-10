@@ -6,7 +6,8 @@ use platform::battery::{Information, Status};
 use platform::notify::{PowerEvent, PowerSource};
 use store::Batch;
 
-use crate::source::{Clock, Device, DeviceError, History, Identity, Provider};
+use crate::source::{Clock, Device, DeviceError, History, Identity, Processes, Provider};
+use crate::usage::{Heavy, Tracker};
 use crate::watch::{Watch, WatchConfig};
 use crate::{BatteryView, Config, HistoryState, Message, Snapshot};
 
@@ -45,11 +46,17 @@ pub(crate) struct Hub {
     unwritten: Batch,
     unwritten_since: Option<Instant>,
     dropped: usize,
+    processes: Option<Box<dyn Processes>>,
+    tracker: Tracker,
+    /// When programs' times are read next; `None` while they are not read at all.
+    next_usage: Option<Instant>,
+    heavy: Vec<Heavy>,
+    forgotten: Option<Instant>,
 }
 
 impl Hub {
     pub(crate) fn new(
-        provider: Box<dyn Provider>,
+        mut provider: Box<dyn Provider>,
         history: Result<Box<dyn History>, String>,
         clock: Arc<dyn Clock>,
         config: Config,
@@ -60,7 +67,13 @@ impl Hub {
             Ok(history) => (Some(history), HistoryState::Saving),
             Err(reason) => (None, HistoryState::Unavailable(reason)),
         };
+        let processes = provider.processes();
         Self {
+            processes,
+            tracker: Tracker::default(),
+            next_usage: None,
+            heavy: Vec::new(),
+            forgotten: None,
             provider,
             history,
             history_state,
@@ -89,8 +102,13 @@ impl Hub {
         self.write_if_due();
         self.publish();
         loop {
-            let message = if self.visible && !self.suspended {
-                let left = self.next_poll.saturating_duration_since(Instant::now());
+            let poll = (self.visible && !self.suspended).then_some(self.next_poll);
+            let deadline = match (poll, self.next_usage) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let message = if let Some(deadline) = deadline {
+                let left = deadline.saturating_duration_since(Instant::now());
                 match inbox.recv_timeout(left) {
                     Ok(message) => Some(message),
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
@@ -119,6 +137,7 @@ impl Hub {
             if self.visible && !self.suspended && Instant::now() >= self.next_poll {
                 self.poll();
             }
+            self.usage();
             self.write_if_due();
             self.publish();
         }
@@ -374,6 +393,84 @@ impl Hub {
         }
     }
 
+    /// Reads programs' times once a minute while on battery and awake, and stops reading
+    /// them otherwise (docs/adr/0004-app-usage.md).
+    fn usage(&mut self) {
+        let active = self.on_ac == Some(false) && !self.suspended && self.processes.is_some();
+        let now = Instant::now();
+        match (active, self.next_usage) {
+            (false, None) => return,
+            (false, Some(_)) => {
+                self.next_usage = None;
+                self.tracker.reset();
+                self.heavy.clear();
+                return;
+            }
+            (true, None) => {
+                // The first reading only sets where the next one counts from.
+                self.tracker.reset();
+                self.read_usage(now);
+                self.next_usage = Some(now + self.config.usage_every);
+                return;
+            }
+            (true, Some(due)) if now < due => return,
+            (true, Some(due)) => {
+                self.read_usage(now);
+                let next = due + self.config.usage_every;
+                self.next_usage = Some(if next > now {
+                    next
+                } else {
+                    now + self.config.usage_every
+                });
+            }
+        }
+        self.forget_old_usage(now);
+    }
+
+    fn read_usage(&mut self, now: Instant) {
+        let Some(processes) = self.processes.as_mut() else {
+            return;
+        };
+        match processes.read() {
+            Ok(reading) => {
+                let minute =
+                    self.tracker
+                        .read(now, self.clock.now(), self.config.usage_every, reading);
+                if !minute.rows.is_empty() {
+                    self.unwritten.usage.extend(minute.rows);
+                    self.unwritten_since.get_or_insert_with(Instant::now);
+                    self.limit_unwritten();
+                }
+                self.heavy = minute.heavy;
+            }
+            // A failed reading leaves a gap; the next one starts over from it.
+            Err(_) => self.tracker.reset(),
+        }
+    }
+
+    /// Deletes programs' work older than [`store::USAGE_KEPT`], once a day at most.
+    fn forget_old_usage(&mut self, now: Instant) {
+        const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+        if self
+            .forgotten
+            .is_some_and(|at| now.duration_since(at) < DAY)
+        {
+            return;
+        }
+        let Some(history) = &self.history else {
+            return;
+        };
+        let cutoff = Timestamp::from_unix_ms(
+            self.clock
+                .now()
+                .unix_ms()
+                .saturating_sub(store::USAGE_KEPT.as_millis() as i64),
+        );
+        if history.forget_usage_before(cutoff).is_ok() {
+            self.forgotten = Some(now);
+        }
+    }
+
     fn set_visible(&mut self, visible: bool) {
         if visible == self.visible {
             return;
@@ -410,9 +507,11 @@ impl Hub {
         let max = self.config.max_unwritten;
         let samples = self.unwritten.samples.len().saturating_sub(max);
         let events = self.unwritten.events.len().saturating_sub(max);
+        let usage = self.unwritten.usage.len().saturating_sub(max);
         self.unwritten.samples.drain(..samples);
         self.unwritten.events.drain(..events);
-        self.dropped += samples + events;
+        self.unwritten.usage.drain(..usage);
+        self.dropped += samples + events + usage;
     }
 
     fn write_if_due(&mut self) {
@@ -452,7 +551,9 @@ impl Hub {
             }
             Err(e) if e.is_refused_data() => {
                 // Writing the same rows again would fail again.
-                self.dropped += self.unwritten.samples.len() + self.unwritten.events.len();
+                self.dropped += self.unwritten.samples.len()
+                    + self.unwritten.events.len()
+                    + self.unwritten.usage.len();
                 self.unwritten = Batch::default();
                 self.unwritten_since = None;
                 self.history_state = HistoryState::Failing(e.to_string());
@@ -481,6 +582,7 @@ impl Hub {
             battery_saver: self.saver,
             history: self.history_state.clone(),
             problem: self.problem.clone(),
+            heavy: self.heavy.clone(),
         };
         (self.publish)(Arc::new(snapshot));
     }

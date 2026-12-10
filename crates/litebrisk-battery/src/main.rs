@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod apps;
 mod format;
 mod live;
 mod model;
@@ -17,7 +18,7 @@ use gpui::{
     App, AppContext, Application, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions,
     actions, px, size,
 };
-use store::{DataFolder, Db, Environment, FolderLock, Level, LockError, Log, Source};
+use store::{DataFolder, Db, Environment, FolderLock, Level, LockError, Log, Settings, Source};
 
 use crate::shell::{Failure, Shell, Started, StartupError};
 
@@ -30,7 +31,8 @@ actions!(
         ShowHealth,
         ShowHistory,
         ShowProfiles,
-        ShowDiagnostics
+        ShowDiagnostics,
+        ShowSettings
     ]
 );
 
@@ -64,11 +66,27 @@ fn start() -> Result<Started, Failure> {
         Level::Info,
         &format!("start {} folder={source}", env!("CARGO_PKG_VERSION")),
     );
-    let history = match Db::open(&folder.database_file()) {
-        Ok(db) => Ok(Box::new(db) as Box<dyn History>),
+    let settings_file = folder.settings_file();
+    let (settings, settings_problem) = match Settings::load(&settings_file) {
+        Ok(loaded) => {
+            if loaded.problem.is_some() {
+                log.write(Level::Warn, "settings: invalid file kept aside");
+            }
+            (loaded.settings, loaded.problem.map(|p| p.to_string()))
+        }
+        Err(e) => {
+            log.write(Level::Warn, "settings: cannot read");
+            (
+                Settings::default(),
+                Some(format!("{}.", format::sentence(&e.to_string()))),
+            )
+        }
+    };
+    let (db, history) = match Db::open(&folder.database_file()) {
+        Ok(db) => (Some(db.clone()), Ok(Box::new(db) as Box<dyn History>)),
         Err(e) => {
             log.write(Level::Error, &format!("database: {}", e.class()));
-            Err(e.to_string())
+            (None, Err(e.to_string()))
         }
     };
     let (publish, snapshots) = live::publisher();
@@ -89,6 +107,10 @@ fn start() -> Result<Started, Failure> {
     Ok(Started {
         log,
         lock,
+        db,
+        settings,
+        settings_file,
+        settings_problem,
         collector,
         snapshots,
     })
@@ -120,6 +142,7 @@ fn main() {
             KeyBinding::new("ctrl-3", ShowHistory, None),
             KeyBinding::new("ctrl-4", ShowProfiles, None),
             KeyBinding::new("ctrl-5", ShowDiagnostics, None),
+            KeyBinding::new("ctrl-,", ShowSettings, None),
         ]);
         let bounds = Bounds::centered(None, size(px(960.0), px(640.0)), cx);
         let options = WindowOptions {

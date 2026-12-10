@@ -34,6 +34,26 @@ pub trait Provider: Send + 'static {
     /// Calls `handler` on power changes until the returned value is dropped. The current
     /// values may be delivered at once.
     fn subscribe(&mut self, handler: PowerHandler) -> io::Result<Box<dyn Send>>;
+
+    /// What reads every process's times, when the machine offers it.
+    fn processes(&mut self) -> Option<Box<dyn Processes>> {
+        None
+    }
+}
+
+/// Every process's processor and graphics time at one moment.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProcessReading {
+    pub processes: Vec<platform::usage::ProcessTimes>,
+    /// Running time of each process's busiest GPU engine; `None` when unknown.
+    pub gpu: Option<std::collections::HashMap<u32, std::time::Duration>>,
+    /// Busy time of all cores together; `None` when unknown.
+    pub busy: Option<std::time::Duration>,
+}
+
+/// Reads every process's times (docs/adr/0004-app-usage.md).
+pub trait Processes: Send {
+    fn read(&mut self) -> io::Result<ProcessReading>;
 }
 
 /// One battery, read synchronously.
@@ -76,6 +96,8 @@ pub trait History: Send + 'static {
         seen: Timestamp,
     ) -> Result<Registered, DbError>;
     fn write(&self, batch: &Batch) -> Result<(), DbError>;
+    /// Deletes programs' work recorded before `before`.
+    fn forget_usage_before(&self, before: Timestamp) -> Result<(), DbError>;
 }
 
 impl History for store::Db {
@@ -90,6 +112,10 @@ impl History for store::Db {
 
     fn write(&self, batch: &Batch) -> Result<(), DbError> {
         store::Db::write(self, batch)
+    }
+
+    fn forget_usage_before(&self, before: Timestamp) -> Result<(), DbError> {
+        store::Db::forget_usage_before(self, before).map(|_| ())
     }
 }
 

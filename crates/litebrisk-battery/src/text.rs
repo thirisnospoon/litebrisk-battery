@@ -75,8 +75,84 @@ pub(crate) const HEALTH_RELATIVE: &str = "The battery reports relative units, so
 pub(crate) const HEALTH_MISSING: &str = "The battery does not report its design or \
      full-charge capacity, or reports values that do not fit together.";
 
+pub(crate) const APPS: &str = "Programs on battery";
+pub(crate) const APPS_EMPTY: &str = "Nothing recorded yet. Programs are measured once a minute \
+     while the laptop runs on battery.";
+pub(crate) const APPS_NOTE: &str = "Each program's share of the processor and graphics work \
+     done on battery. The screen, Wi-Fi and the rest of the hardware use power too; that part \
+     belongs to no single program.";
+pub(crate) const APPS_WINDOWS: &str = "Open Windows battery usage";
+pub(crate) const DAY: &str = "24 hours";
+pub(crate) const WEEK: &str = "7 days";
+pub(crate) const MONTH: &str = "30 days";
+pub(crate) const SYSTEM_PROGRAMS: &str = "System and services";
+pub(crate) const OTHER_PROGRAMS: &str = "Other programs";
+pub(crate) const BUSY_NOW: &str = "Busy now";
+pub(crate) const BUSY_HINT: &str = "On battery that shortens the time left.";
+pub(crate) const DONT_NOTIFY: &str = "Don't notify";
+pub(crate) const NOTIFY_AGAIN: &str = "Notify again";
+pub(crate) const TRAY_OPEN: &str = "Open";
+pub(crate) const SETTINGS: &str = "Settings";
+pub(crate) const KEEP_IN_TRAY: &str = "Keep running in the notification area when closed";
+pub(crate) const KEEP_IN_TRAY_NOTE: &str = "The battery is still watched and busy programs \
+     are still reported. Exit in the icon's menu ends the app.";
+pub(crate) const BUSY_NOTIFICATIONS: &str = "Tell me when a program keeps the laptop busy";
+pub(crate) const BUSY_NOTIFICATIONS_NOTE: &str = "On battery, after 5 minutes of heavy use, \
+     at most once every 3 hours for each program.";
+pub(crate) const TRAY_EXIT: &str = "Exit";
+
+pub(crate) fn busy_title(program: &str) -> String {
+    format!("{program} is keeping the laptop busy")
+}
+
+/// The notification icon's tooltip: the charge and what the battery is doing.
+pub(crate) fn tooltip(percent: Option<u32>, state: &str) -> String {
+    match percent {
+        Some(p) => format!("{APP}\n{p}%, {}", state.to_lowercase()),
+        None => format!("{APP}\n{state}"),
+    }
+}
+pub(crate) const APPS_NO_HISTORY: &str =
+    "The history could not be opened, so programs are not recorded.";
+pub(crate) const APPS_FAILED: &str = "The programs list could not be read";
+
+/// The line above the list: how long the laptop ran on battery and what it used.
+pub(crate) fn apps_summary(on_battery: &str, used: Option<&str>) -> String {
+    match used {
+        Some(used) => format!("{on_battery} on battery, {used} used."),
+        None => format!("{on_battery} on battery."),
+    }
+}
+
+/// How busy a program kept the computer on average.
+pub(crate) fn cores(cores: f64) -> String {
+    if cores < 0.05 {
+        "under 0.1 cores".to_owned()
+    } else {
+        format!("{cores:.1} cores")
+    }
+}
+
+pub(crate) fn gpu(share: f64) -> String {
+    format!("GPU {:.0}%", share * 100.0)
+}
+
+/// A heavy program right now, for the list and the notification.
+pub(crate) fn busy(program: &str, minutes: u32, cores: f64) -> String {
+    format!(
+        "{program} has kept {} busy for {minutes} minutes.",
+        if cores >= 1.95 {
+            format!("{cores:.0} processor cores")
+        } else if cores >= 0.95 {
+            "a processor core".to_owned()
+        } else {
+            "the graphics".to_owned()
+        }
+    )
+}
+
 pub(crate) const HISTORY_EMPTY: &str = "Charge and discharge sessions, energy use and sleep \
-     will be shown here, from the readings kept from now on.";
+     will be shown here too, from the readings kept from now on.";
 pub(crate) const PROFILES_EMPTY: &str = "Power settings that make the battery last longer \
      will be shown here, with what each changes and a way to undo it.";
 pub(crate) const DIAGNOSTICS_EMPTY: &str = "Plain checks of the battery, the charger and \

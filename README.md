@@ -27,14 +27,14 @@ battery and power interfaces, and tells you in plain words what it found: how mu
 battery holds compared to when it was new, how fast it is charging or draining, and what
 the power settings are doing. No account, no services, no network. The app is written in
 Rust on [GPUI](https://www.gpui.rs/), the GPU-rendered UI framework behind the Zed editor.
-It is a 7.4 MB executable that idles at about 20 MB of memory and no CPU. A battery app
+It is a 7.7 MB executable that idles at about 20 MB of memory and no CPU. A battery app
 that drains the battery would be a bit embarrassing, so we measure.
 
 > [!WARNING]
 > **Litebrisk Battery is in early development and there is no release yet.** You can build
-> it from source and see the charge, the power going in or out and the battery's health,
-> with every reading kept on your computer. Charts, the runtime forecast and power profiles
-> are next. The history format may change between versions.
+> it from source and see the charge, the power going in or out, the battery's health and
+> which programs drain it, with every reading kept on your computer. Charts, the runtime
+> forecast and power profiles are next. The history format may change between versions.
 > Bug reports are welcome: [open an issue](https://github.com/thirisnospoon/litebrisk-battery/issues).
 
 ![Litebrisk Battery showing the charge, the energy in the battery, the power going in and the power source](docs/images/litebrisk-battery.png)
@@ -65,6 +65,13 @@ services.
   power going in or out, the power source and battery saver.
 - Health: the battery's full-charge capacity against its design capacity, wear, charge
   cycles, chemistry and manufacturer, for each battery in the machine.
+- Programs on battery: which programs did the processor and graphics work while the
+  laptop ran on battery, over the last 24 hours, 7 days or 30 days. It is a share of the
+  work, not watts, because Windows does not measure watts per program and we would rather
+  not make them up.
+- A notification when a program keeps the laptop busy on battery for 5 minutes, at most
+  once every 3 hours per program, with a "Don't notify" for the ones you meant to run.
+- A notification area icon with the charge; closing the window keeps the app there.
 - Keeps every reading, power change and sleep in a local SQLite database, for the history
   views to come. Writes are batched, so the disk is not woken for every reading.
 - Light and dark themes following Windows, keyboard navigation (Ctrl+1 to Ctrl+5 switch
@@ -74,8 +81,7 @@ services.
 
 - No charts, discharge sessions or runtime forecast yet. The readings they need are
   already being kept.
-- No list of the programs that drain the battery yet. It is in progress.
-- No power profiles, tray icon or notifications yet.
+- No power profiles yet.
 - No charge limit, fan or overclocking controls, and no writes to the laptop's embedded
   controller. Nobody wants a battery app to be the reason the fan stopped.
 - No installer and no release builds. Windows 10 is untested.
@@ -87,15 +93,16 @@ Radeon 680M, 28 GB RAM, with an empty data folder.
 
 | Metric | Measured | Limit checked in CI |
 |---|---|---|
-| `litebrisk-battery.exe` size | 7.4 MB | 20 MB |
-| Startup, process start to visible window | 0.32 s | 0.5 s |
-| App process, idle, private working set | 20.6 MB | 80 MB |
+| `litebrisk-battery.exe` size | 7.7 MB | 20 MB |
+| Startup, process start to visible window | 0.21 s | 0.5 s |
+| App process, idle, private working set | 20.4 MB | 80 MB |
 | CPU over 10 s, window hidden | 0 ms | 20 ms |
-| CPU over 10 s, window visible, battery read every 2 s | 0–16 ms | 20 ms |
+| CPU over 10 s, window visible, battery read every 2 s | 0 ms | 20 ms |
 
 With the window hidden the app has no timers: it sleeps until the battery driver or
-Windows reports a change. The goal for collecting in the background is at most 2% of the
-laptop's discharge rate without the app.
+Windows reports a change. On battery it also reads which programs are working, once a
+minute, for about 10 ms of CPU. The goal for collecting in the background is at most 2% of
+the laptop's discharge rate without the app.
 
 Details and method: [docs/budget.md](docs/budget.md).
 
@@ -130,8 +137,8 @@ The battery is read on a background thread of its own, and every Windows API cal
 | Crate | Purpose |
 |---|---|
 | `litebrisk-battery` | Window, pages, wiring |
-| `collector` | Reading the batteries and power notifications, deciding when to read and what to keep |
-| `store` | The data folder, the SQLite history and the log |
+| `collector` | Reading the batteries, power notifications and programs' work, deciding when to read and what to keep |
+| `store` | The data folder, settings, the SQLite history and the log |
 | `platform` | Every Windows API call and all `unsafe` |
 | `domain` | Types and rules, no I/O |
 
@@ -145,7 +152,14 @@ A native Windows app that shows how a laptop's battery is doing: its charge, its
 and where the energy goes. Free and open source.
 
 **Does it need administrator rights?**
-No. It reads the battery and power state the way any program may.
+No. It reads the battery and power state the way any program may. A few system processes
+cannot be measured without administrator rights; their work is shown together as "System
+and services".
+
+**How does it know which program drains the battery?**
+Once a minute, on battery, it reads how much processor and graphics time each program
+used. That is the part of the drain a program controls. The screen and Wi-Fi drain the
+battery too and belong to no program.
 
 **Does it send anything anywhere?**
 No. It has no network code at all, so there is nothing to opt out of.

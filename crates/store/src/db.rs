@@ -5,12 +5,13 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use domain::{
-    BatteryFacts, BatteryId, ChargeState, Event, EventKind, Fingerprint, Sample, Timestamp, Trigger,
+    AppTotal, AppUsage, BatteryFacts, BatteryId, ChargeState, Event, EventKind, Fingerprint,
+    Program, Sample, Timestamp, Trigger,
 };
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 
 /// Schema versions in order; `PRAGMA user_version` counts how many have been applied.
-const MIGRATIONS: &[&str] = &[include_str!("schema/1.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("schema/1.sql"), include_str!("schema/2.sql")];
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -92,13 +93,17 @@ pub struct StoredBattery {
 pub struct Batch {
     pub samples: Vec<(BatteryId, Sample)>,
     pub events: Vec<Event>,
+    pub usage: Vec<AppUsage>,
 }
 
 impl Batch {
     pub fn is_empty(&self) -> bool {
-        self.samples.is_empty() && self.events.is_empty()
+        self.samples.is_empty() && self.events.is_empty() && self.usage.is_empty()
     }
 }
+
+/// How long programs' work is kept (docs/adr/0004-app-usage.md).
+pub const USAGE_KEPT: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
 
 impl Db {
     /// Opens or creates the database and brings its schema up to date, on the database
@@ -247,6 +252,19 @@ impl Db {
                         e.detail,
                     ])?;
                 }
+                let mut insert_usage = tx.prepare_cached(
+                    "INSERT INTO app_usage (at_ms, span_ms, program, cpu_ms, gpu_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (at_ms, program) DO NOTHING",
+                )?;
+                for u in &batch.usage {
+                    insert_usage.execute(params![
+                        u.at.unix_ms(),
+                        u.span_ms,
+                        u.program.key(),
+                        u.cpu_ms,
+                        u.gpu_ms,
+                    ])?;
+                }
             }
             tx.commit()?;
             Ok(())
@@ -307,6 +325,141 @@ impl Db {
             )?;
             let rows = stmt.query_map(params![from.unix_ms(), to.unix_ms(), limit], event_row)?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+}
+
+impl Db {
+    /// Programs' work from `from` up to, not including, `to`, the most first, at most
+    /// `limit` of them.
+    pub fn app_totals(
+        &self,
+        from: Timestamp,
+        to: Timestamp,
+        limit: usize,
+    ) -> Result<Vec<AppTotal>, DbError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.call(move |conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT program, sum(cpu_ms), sum(coalesce(gpu_ms, 0)) FROM app_usage
+                 WHERE at_ms >= ?1 AND at_ms < ?2 GROUP BY program
+                 ORDER BY sum(cpu_ms) + sum(coalesce(gpu_ms, 0)) DESC, program LIMIT ?3",
+            )?;
+            let rows = stmt.query_map(params![from.unix_ms(), to.unix_ms(), limit], |row| {
+                let key: String = row.get(0)?;
+                Ok(AppTotal {
+                    program: Program::from_key(&key).ok_or_else(|| unknown_text(0, "program"))?,
+                    cpu_ms: row.get::<_, i64>(1)?.max(0) as u64,
+                    gpu_ms: row.get::<_, i64>(2)?.max(0) as u64,
+                })
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// How long programs' work was recorded from `from` up to `to`: the time on battery
+    /// that the totals cover.
+    pub fn usage_span(&self, from: Timestamp, to: Timestamp) -> Result<u64, DbError> {
+        self.call(move |conn| {
+            let ms: Option<i64> = conn
+                .prepare_cached(
+                    "SELECT sum(span_ms) FROM
+                     (SELECT DISTINCT at_ms, span_ms FROM app_usage WHERE at_ms >= ?1 AND at_ms < ?2)",
+                )?
+                .query_row(params![from.unix_ms(), to.unix_ms()], |r| r.get(0))?;
+            Ok(ms.unwrap_or(0).max(0) as u64)
+        })
+    }
+
+    /// Energy the batteries gave on battery power from `from` up to `to`, in mWh: the drops
+    /// in remaining capacity between readings, rises (a recalibration) not subtracted.
+    pub fn discharged(&self, from: Timestamp, to: Timestamp) -> Result<u64, DbError> {
+        self.call(move |conn| {
+            let mwh: Option<i64> = conn
+                .prepare_cached(
+                    "SELECT sum(drop_mwh) FROM (
+                         SELECT lag(remaining) OVER (PARTITION BY battery_id ORDER BY at_ms)
+                                - remaining AS drop_mwh, power_online
+                         FROM samples s JOIN batteries b ON b.id = s.battery_id
+                         WHERE b.relative = 0 AND at_ms >= ?1 AND at_ms < ?2)
+                     WHERE drop_mwh > 0 AND power_online = 0",
+                )?
+                .query_row(params![from.unix_ms(), to.unix_ms()], |r| r.get(0))?;
+            Ok(mwh.unwrap_or(0).max(0) as u64)
+        })
+    }
+
+    /// Deletes programs' work recorded before `before`; returns how many rows went.
+    pub fn forget_usage_before(&self, before: Timestamp) -> Result<usize, DbError> {
+        self.call(move |conn| {
+            Ok(conn
+                .prepare_cached("DELETE FROM app_usage WHERE at_ms < ?1")?
+                .execute(params![before.unix_ms()])?)
+        })
+    }
+
+    /// Deletes every record of programs' work, for the Storage view.
+    pub fn forget_all_usage(&self) -> Result<(), DbError> {
+        self.call(|conn| {
+            conn.execute("DELETE FROM app_usage", [])?;
+            Ok(())
+        })
+    }
+
+    /// The programs the user asked not to be told about.
+    pub fn ignored_programs(&self) -> Result<Vec<Program>, DbError> {
+        self.call(|conn| {
+            let mut stmt =
+                conn.prepare_cached("SELECT program FROM ignored_programs ORDER BY program")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            Ok(rows
+                .filter_map(Result::ok)
+                .filter_map(|k| Program::from_key(&k))
+                .collect())
+        })
+    }
+
+    /// When the user was last told about each program, for those told about since `since`.
+    pub fn notified_since(&self, since: Timestamp) -> Result<Vec<(Program, Timestamp)>, DbError> {
+        self.call(move |conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT program, at_ms FROM notified_programs WHERE at_ms >= ?1 ORDER BY program",
+            )?;
+            let rows = stmt.query_map(params![since.unix_ms()], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            Ok(rows
+                .filter_map(Result::ok)
+                .filter_map(|(k, at)| Some((Program::from_key(&k)?, Timestamp::from_unix_ms(at))))
+                .collect())
+        })
+    }
+
+    pub fn set_notified(&self, program: &Program, at: Timestamp) -> Result<(), DbError> {
+        let key = program.key().to_owned();
+        self.call(move |conn| {
+            conn.prepare_cached(
+                "INSERT INTO notified_programs (program, at_ms) VALUES (?1, ?2)
+                 ON CONFLICT (program) DO UPDATE SET at_ms = excluded.at_ms",
+            )?
+            .execute(params![key, at.unix_ms()])?;
+            Ok(())
+        })
+    }
+
+    pub fn set_ignored(&self, program: &Program, ignored: bool) -> Result<(), DbError> {
+        let key = program.key().to_owned();
+        self.call(move |conn| {
+            if ignored {
+                conn.prepare_cached(
+                    "INSERT INTO ignored_programs (program) VALUES (?1) ON CONFLICT DO NOTHING",
+                )?
+                .execute(params![key])?;
+            } else {
+                conn.prepare_cached("DELETE FROM ignored_programs WHERE program = ?1")?
+                    .execute(params![key])?;
+            }
+            Ok(())
         })
     }
 }
@@ -605,6 +758,7 @@ mod tests {
                     ..event(25, EventKind::SchemeChanged)
                 },
             ],
+            usage: Vec::new(),
         };
         db.write(&batch).unwrap();
 
@@ -646,6 +800,7 @@ mod tests {
         let batch = Batch {
             samples: vec![(id, sample(1)), (unknown_battery, sample(2))],
             events: vec![event(1, EventKind::Started)],
+            usage: Vec::new(),
         };
         let error = db.write(&batch).unwrap_err();
         assert!(error.is_refused_data(), "{error}");
@@ -655,6 +810,7 @@ mod tests {
                 detail: Some("x".repeat(65)),
                 ..event(1, EventKind::SchemeChanged)
             }],
+            usage: Vec::new(),
         };
         assert!(db.write(&too_long).unwrap_err().is_refused_data());
 
@@ -680,11 +836,13 @@ mod tests {
         db.write(&Batch {
             samples: vec![(id, sample(10))],
             events: Vec::new(),
+            usage: Vec::new(),
         })
         .unwrap();
         db.write(&Batch {
             samples: vec![(id, later)],
             events: Vec::new(),
+            usage: Vec::new(),
         })
         .unwrap();
         let (from, to) = all();
@@ -711,6 +869,7 @@ mod tests {
                         let batch = Batch {
                             samples: vec![(id, sample(t * 1_000 + i))],
                             events: Vec::new(),
+                            usage: Vec::new(),
                         };
                         db.write(&batch).unwrap();
                     }
@@ -845,5 +1004,148 @@ mod tests {
         assert_eq!(parse_trigger("guess"), None);
         assert_eq!(parse_state(""), None);
         assert_eq!(parse_event("STARTED"), None);
+    }
+
+    fn usage(at: i64, program: Program, cpu_ms: u32, gpu_ms: Option<u32>) -> AppUsage {
+        AppUsage {
+            at: Timestamp::from_unix_ms(at),
+            span_ms: 60_000,
+            program,
+            cpu_ms,
+            gpu_ms,
+        }
+    }
+
+    #[test]
+    fn programs_add_up_over_a_period_and_old_ones_are_forgotten() {
+        let dir = TestDir::new();
+        let db = Db::open(&dir.path().join("h.sqlite3")).unwrap();
+        let chrome = Program::Named("chrome.exe".into());
+        let teams = Program::Named("ms-teams.exe".into());
+        db.write(&Batch {
+            usage: vec![
+                usage(60_000, chrome.clone(), 30_000, Some(1_000)),
+                usage(60_000, teams.clone(), 5_000, None),
+                usage(60_000, Program::System, 2_000, None),
+                usage(120_000, chrome.clone(), 40_000, Some(0)),
+                usage(120_000, Program::Others, 1_000, None),
+                // The same minute again, as after a clock set back: skipped.
+                usage(120_000, chrome.clone(), 99_999, None),
+            ],
+            ..Batch::default()
+        })
+        .unwrap();
+        let all = (
+            Timestamp::from_unix_ms(0),
+            Timestamp::from_unix_ms(i64::MAX),
+        );
+        let totals = db.app_totals(all.0, all.1, 10).unwrap();
+        assert_eq!(totals[0].program, chrome);
+        assert_eq!((totals[0].cpu_ms, totals[0].gpu_ms), (70_000, 1_000));
+        assert_eq!(totals[1].program, teams);
+        assert_eq!(totals.len(), 4);
+        assert_eq!(db.app_totals(all.0, all.1, 1).unwrap().len(), 1);
+        assert_eq!(db.usage_span(all.0, all.1).unwrap(), 120_000);
+        assert_eq!(
+            db.app_totals(Timestamp::from_unix_ms(100_000), all.1, 10)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            db.forget_usage_before(Timestamp::from_unix_ms(100_000))
+                .unwrap(),
+            3
+        );
+        assert_eq!(db.usage_span(all.0, all.1).unwrap(), 60_000);
+        db.forget_all_usage().unwrap();
+        assert!(db.app_totals(all.0, all.1, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_program_name_too_long_is_refused_whole() {
+        let dir = TestDir::new();
+        let db = Db::open(&dir.path().join("h.sqlite3")).unwrap();
+        let long = Program::Named("x".repeat(65));
+        let e = db
+            .write(&Batch {
+                usage: vec![usage(1, long, 1, None)],
+                ..Batch::default()
+            })
+            .unwrap_err();
+        assert!(e.is_refused_data(), "{e}");
+    }
+
+    #[test]
+    fn discharge_counts_drops_on_battery_only() {
+        let dir = TestDir::new();
+        let db = Db::open(&dir.path().join("h.sqlite3")).unwrap();
+        let id = db
+            .register(
+                &facts(),
+                Fingerprint::of(&facts(), Some("1"), None),
+                Timestamp::from_unix_ms(0),
+            )
+            .unwrap()
+            .id;
+        let at = |ms: i64, remaining: u32, online: bool| {
+            let mut s = sample(ms);
+            s.remaining = Some(remaining);
+            s.power_online = online;
+            (id, s)
+        };
+        db.write(&Batch {
+            samples: vec![
+                at(1_000, 50_000, false),
+                at(2_000, 49_000, false),
+                // A recalibration upwards is not negative use.
+                at(3_000, 49_500, false),
+                at(4_000, 48_500, false),
+                // Charging adds nothing.
+                at(5_000, 50_000, true),
+                at(6_000, 49_900, false),
+            ],
+            ..Batch::default()
+        })
+        .unwrap();
+        let all = (
+            Timestamp::from_unix_ms(0),
+            Timestamp::from_unix_ms(i64::MAX),
+        );
+        assert_eq!(db.discharged(all.0, all.1).unwrap(), 2_100);
+    }
+
+    #[test]
+    fn ignored_programs_are_kept_once() {
+        let dir = TestDir::new();
+        let db = Db::open(&dir.path().join("h.sqlite3")).unwrap();
+        let teams = Program::Named("ms-teams.exe".into());
+        db.set_ignored(&teams, true).unwrap();
+        db.set_ignored(&teams, true).unwrap();
+        assert_eq!(db.ignored_programs().unwrap(), vec![teams.clone()]);
+        db.set_ignored(&teams, false).unwrap();
+        assert!(db.ignored_programs().unwrap().is_empty());
+    }
+
+    #[test]
+    fn notification_times_are_kept_per_program() {
+        let dir = TestDir::new();
+        let db = Db::open(&dir.path().join("h.sqlite3")).unwrap();
+        let teams = Program::Named("ms-teams.exe".into());
+        let code = Program::Named("code.exe".into());
+        db.set_notified(&teams, Timestamp::from_unix_ms(1_000))
+            .unwrap();
+        db.set_notified(&teams, Timestamp::from_unix_ms(9_000))
+            .unwrap();
+        db.set_notified(&code, Timestamp::from_unix_ms(2_000))
+            .unwrap();
+        assert_eq!(
+            db.notified_since(Timestamp::from_unix_ms(5_000)).unwrap(),
+            vec![(teams, Timestamp::from_unix_ms(9_000))]
+        );
+        assert_eq!(
+            db.notified_since(Timestamp::from_unix_ms(0)).unwrap().len(),
+            2
+        );
     }
 }

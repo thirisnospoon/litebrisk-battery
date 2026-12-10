@@ -94,6 +94,10 @@ impl History for Flaky {
         }
         self.db.write(batch)
     }
+
+    fn forget_usage_before(&self, before: Timestamp) -> Result<(), DbError> {
+        History::forget_usage_before(&self.db, before)
+    }
 }
 
 fn quick() -> Config {
@@ -105,6 +109,7 @@ fn quick() -> Config {
         fallback_every: Duration::from_millis(50),
         information_every: Duration::from_secs(3_600),
         max_unwritten: 600,
+        usage_every: Duration::from_secs(3_600),
     }
 }
 
@@ -542,4 +547,96 @@ fn batteries_that_cannot_be_listed_are_reported() {
     let snapshot = seen.until("a problem", |s| s.problem.is_some());
     assert!(snapshot.batteries.is_empty());
     drop(collector);
+}
+
+fn busy_reading(teams_ms: u64) -> crate::ProcessReading {
+    crate::ProcessReading {
+        processes: vec![platform::usage::ProcessTimes {
+            pid: 7,
+            created: 70,
+            name: "ms-teams.exe".into(),
+            cpu: Some(Duration::from_millis(teams_ms)),
+        }],
+        gpu: None,
+        busy: None,
+    }
+}
+
+#[test]
+fn programs_are_read_on_battery_written_and_a_busy_one_is_reported() {
+    let config = Config {
+        usage_every: Duration::from_millis(100),
+        write_after: Duration::ZERO,
+        ..quick()
+    };
+    let mut run = Run::start(vec![FakeBattery::new("1")], config);
+    // A program that keeps two cores busy, read after read.
+    let feeder = {
+        let world = run.world.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let handle = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            while !stopped.load(Ordering::Acquire) {
+                let ms = started.elapsed().as_millis() as u64 * 2;
+                world.update(|s| s.processes = Some(busy_reading(ms)));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        (stop, handle)
+    };
+    run.world.notify(PowerEvent::Source(PowerSource::Battery));
+    let snapshot = run.seen.until("a busy program", |s| !s.heavy.is_empty());
+    let heavy = &snapshot.heavy[0];
+    assert_eq!(heavy.program, domain::Program::Named("ms-teams.exe".into()));
+    assert!(heavy.readings >= 5);
+    assert!(
+        heavy.cores > 1.2 && heavy.cores < 3.0,
+        "{} cores",
+        heavy.cores
+    );
+
+    // On AC nothing is read and the report ends.
+    run.world.notify(PowerEvent::Source(PowerSource::Ac));
+    run.seen
+        .until("no busy program on AC", |s| s.heavy.is_empty());
+    let reads = run.world.lock_reads();
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(run.world.lock_reads(), reads, "read on AC");
+    feeder.0.store(true, Ordering::Release);
+    feeder.1.join().unwrap();
+    run.stop();
+
+    let all = (
+        Timestamp::from_unix_ms(0),
+        Timestamp::from_unix_ms(i64::MAX),
+    );
+    let totals = run.db.app_totals(all.0, all.1, 10).unwrap();
+    assert_eq!(
+        totals[0].program,
+        domain::Program::Named("ms-teams.exe".into())
+    );
+    assert!(totals[0].cpu_ms > 0);
+}
+
+#[test]
+fn a_failing_process_reading_leaves_a_gap_and_nothing_else() {
+    let config = Config {
+        usage_every: Duration::from_millis(20),
+        ..quick()
+    };
+    let mut run = Run::start(vec![FakeBattery::new("1")], config);
+    run.world.notify(PowerEvent::Source(PowerSource::Battery));
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while run.world.lock_reads() < 5 {
+        assert!(std::time::Instant::now() < deadline, "processes not read");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(run.seen.until("a snapshot", |_| true).heavy.is_empty());
+    run.stop();
+    let all = (
+        Timestamp::from_unix_ms(0),
+        Timestamp::from_unix_ms(i64::MAX),
+    );
+    assert!(run.db.app_totals(all.0, all.1, 10).unwrap().is_empty());
 }

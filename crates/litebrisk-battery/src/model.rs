@@ -319,6 +319,7 @@ mod tests {
             battery_saver: Some(false),
             history: HistoryState::Saving,
             problem: None,
+            heavy: Vec::new(),
         }
     }
 

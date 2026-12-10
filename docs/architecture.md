@@ -8,7 +8,10 @@ everything.
 The collector reads the battery on its own thread. While the window is visible it polls
 every few seconds. Otherwise it waits for the battery driver and Windows to report a
 change, so a laptop that sits on AC with a full battery wakes it not at all
-([budget.md](budget.md)).
+([budget.md](budget.md)). On battery it also reads every process's processor and graphics
+time once a minute and keeps each program's share ([0004](adr/0004-app-usage.md)); a
+program busy for 5 minutes in a row is passed to the window, which may notify through the
+tray icon.
 
 ## Crates
 
@@ -16,9 +19,9 @@ change, so a laptop that sits on AC with a full battery wakes it not at all
 |---|---|---|
 | `litebrisk-battery` | The window, the views, the tray. Thin: it wires library crates to views. | everything below, `gpui` |
 | `collector` | When to read the batteries, the snapshot the window shows, what goes into the history. | `domain`, `platform`, `store` |
-| `store` | The data folder, its lock and the history database. | `domain`, `rusqlite` |
+| `store` | The data folder, its lock, settings, the log and the history database. | `domain`, `rusqlite`, `serde_json` |
 | `domain` | Readings, charge state, health, battery identity. No I/O. | nothing |
-| `platform` | Windows API calls: batteries, power state, schemes and notifications, the tray icon, process facts. All `unsafe` code. | `windows` |
+| `platform` | Windows API calls: batteries, power state, schemes and notifications, the tray icon and its notifications, process times, window helpers. All `unsafe` code. | `windows` |
 | `xtask` | Project tasks: budget, layering, notices. Not shipped. | `platform` |
 
 Planned, each added with its first real use:
@@ -43,6 +46,9 @@ The reasoning behind the design is in [adr](adr):
 - [0002](adr/0002-collection.md) Collecting battery readings: driver waits, power
   callbacks, polling only while visible
 - [0003](adr/0003-storage.md) One data folder, one SQLite database
+- [0004](adr/0004-app-usage.md) Which programs use the battery: per-process times once a
+  minute on battery, shares not watts, notifications
+- [0005](adr/0005-tray.md) Tray icon and closing to the tray
 
 What the battery drivers of tested machines report, and what the app shows when a value is
 missing: [capabilities.md](capabilities.md).

@@ -141,6 +141,10 @@ impl DataFolder {
     pub fn logs_dir(&self) -> PathBuf {
         self.root.join("logs")
     }
+
+    pub fn settings_file(&self) -> PathBuf {
+        self.root.join("settings.json")
+    }
 }
 
 /// The path in the pointer file, or `None` when there is no pointer.

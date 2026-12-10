@@ -1,24 +1,32 @@
 //! The main window: navigation on the left, the current place on the right.
 
+use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use collector::{Collector, HistoryState, Snapshot};
+use domain::Program;
+use domain::Timestamp;
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render,
     RenderImage, SharedString, Styled, Subscription, Window, div, img, prelude::FluentBuilder, px,
 };
+use platform::tray::{MenuItem, Tray, TrayEvent};
 use platform::window::VisibilityWatch;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use store::{Level, Log};
+use store::{Db, Level, Log, Settings, SettingsWriter};
 
+use crate::apps::{self, Apps, BusyRow, Period, Recorded};
 use crate::live::Receiver;
 use crate::model::{self, Empty, HealthCard, Model, Notice, Overview};
 use crate::theme::{Theme, UI_FONT};
-use crate::widgets::{figure, nav_item, primary_button, secondary, title};
+use crate::widgets::{
+    choice, figure, nav_item, primary_button, secondary, share_bar, switch, title,
+};
 use crate::{
     FocusNext, FocusPrevious, ShowDiagnostics, ShowHealth, ShowHistory, ShowOverview, ShowProfiles,
-    text,
+    ShowSettings, text,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +36,8 @@ pub(crate) enum Place {
     History,
     Profiles,
     Diagnostics,
+    /// Kept at the foot of the navigation, apart from the five places.
+    Settings,
 }
 
 impl Place {
@@ -46,6 +56,7 @@ impl Place {
             Place::History => text::HISTORY,
             Place::Profiles => text::PROFILES,
             Place::Diagnostics => text::DIAGNOSTICS,
+            Place::Settings => text::SETTINGS,
         }
     }
 
@@ -56,6 +67,7 @@ impl Place {
             Place::History => "Ctrl+3",
             Place::Profiles => "Ctrl+4",
             Place::Diagnostics => "Ctrl+5",
+            Place::Settings => "Ctrl+,",
         }
     }
 }
@@ -64,6 +76,12 @@ impl Place {
 pub(crate) struct Started {
     pub(crate) log: Arc<Log>,
     pub(crate) lock: store::FolderLock,
+    /// For the views that read the history; `None` when it could not be opened.
+    pub(crate) db: Option<Db>,
+    pub(crate) settings: Settings,
+    pub(crate) settings_file: std::path::PathBuf,
+    /// Why the settings file was not used, when it was not.
+    pub(crate) settings_problem: Option<String>,
     /// The collector, or why it could not start.
     pub(crate) collector: Result<Collector, String>,
     pub(crate) snapshots: Receiver,
@@ -84,6 +102,29 @@ pub(crate) struct Shell {
     /// which cost the window about 50 ms of CPU per redraw.
     logo: Option<Arc<RenderImage>>,
     focus: FocusHandle,
+    db: Option<Db>,
+    period: Period,
+    apps: Apps,
+    busy: Vec<BusyRow>,
+    /// Counts the questions asked of the database, so an answer that arrives after a newer
+    /// question was asked is dropped.
+    asked: u64,
+    /// When the programs list was last asked for; it is asked again at most once a minute.
+    asked_at: Option<Instant>,
+    /// The notification area icon; `None` when it could not be added, and then closing the
+    /// window ends the app.
+    tray: Option<Tray>,
+    tooltip: String,
+    hwnd: Option<std::num::NonZeroIsize>,
+    /// Programs the user asked not to be told about (docs/adr/0004-app-usage.md).
+    ignored: HashSet<Program>,
+    /// When each program was last the subject of a notification.
+    notified: HashMap<Program, Timestamp>,
+    settings: Settings,
+    settings_problem: Option<String>,
+    settings_writer: Arc<SettingsWriter>,
+    /// Counts settings changes, so an older save never replaces a newer one.
+    settings_changes: u64,
     _visibility: Option<VisibilityWatch>,
     _appearance: Subscription,
     _lock: store::FolderLock,
@@ -94,6 +135,10 @@ impl Shell {
         let Started {
             log,
             lock,
+            db,
+            settings,
+            settings_file,
+            settings_problem,
             collector,
             mut snapshots,
         } = started;
@@ -133,9 +178,57 @@ impl Shell {
         // moment that is certain to run, so it stops here, on the way out.
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
-            let _ = weak.update(cx, |this, _| this.stop());
-            true
+            weak.update(cx, |this, _| this.close()).unwrap_or(true)
         });
+        let (tray_events, mut tray_inbox) = futures::channel::mpsc::unbounded();
+        let tray = Tray::new(
+            text::APP,
+            vec![
+                MenuItem {
+                    id: MENU_OPEN,
+                    label: text::TRAY_OPEN.into(),
+                },
+                MenuItem {
+                    id: MENU_EXIT,
+                    label: text::TRAY_EXIT.into(),
+                },
+            ],
+            move |event| {
+                let _ = tray_events.unbounded_send(event);
+            },
+        )
+        .inspect_err(|_| log.write(Level::Warn, "tray: icon failed"))
+        .ok();
+        cx.spawn(async move |this, cx| {
+            while let Some(event) = futures::StreamExt::next(&mut tray_inbox).await {
+                if this
+                    .update(cx, |this, cx| this.tray_event(event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        if let Some(db) = db.clone() {
+            let since = now().unix_ms() - NOTIFY_AGAIN_AFTER.as_millis() as i64;
+            let remembered = cx.background_executor().spawn(async move {
+                Ok::<_, store::DbError>((
+                    db.ignored_programs()?,
+                    db.notified_since(Timestamp::from_unix_ms(since))?,
+                ))
+            });
+            cx.spawn(async move |this, cx| {
+                if let Ok((ignored, notified)) = remembered.await {
+                    let _ = this.update(cx, |this, _| {
+                        this.ignored.extend(ignored);
+                        this.notified.extend(notified);
+                    });
+                }
+            })
+            .detach();
+        }
+        let hwnd = hwnd(window);
         let mut shell = Self {
             theme: Theme::for_system(window.appearance()),
             place: Place::Overview,
@@ -147,12 +240,136 @@ impl Shell {
             log,
             logo: logo(),
             focus,
+            apps: if db.is_some() {
+                Apps::Loading
+            } else {
+                Apps::NoHistory
+            },
+            db,
+            period: Period::default(),
+            busy: Vec::new(),
+            asked: 0,
+            asked_at: None,
+            tray,
+            tooltip: String::new(),
+            hwnd,
+            ignored: HashSet::new(),
+            notified: HashMap::new(),
+            settings,
+            settings_problem,
+            settings_writer: Arc::new(SettingsWriter::new(settings_file)),
+            settings_changes: 0,
             _visibility: visibility,
             _appearance: appearance,
             _lock: lock,
         };
         shell.apply_theme(window, cx);
         shell
+    }
+
+    /// The window's close button: hides the window while the tray icon is there, so the app
+    /// keeps watching; otherwise the app ends. Returns whether the window may close.
+    fn close(&mut self) -> bool {
+        if let (Some(tray), Some(hwnd)) = (&self.tray, self.hwnd)
+            && self.settings.keep_in_tray
+            && tray.shown()
+        {
+            platform::window::hide(hwnd);
+            return false;
+        }
+        self.stop();
+        true
+    }
+
+    fn tray_event(&mut self, event: TrayEvent, cx: &mut Context<Self>) {
+        match event {
+            TrayEvent::Activate | TrayEvent::Menu(MENU_OPEN) => self.open_window(),
+            TrayEvent::Notification => {
+                self.go(Place::History, cx);
+                self.open_window();
+            }
+            TrayEvent::Menu(MENU_EXIT) => {
+                self.stop();
+                cx.quit();
+            }
+            TrayEvent::Menu(_) => {}
+        }
+    }
+
+    fn open_window(&self) {
+        if let Some(hwnd) = self.hwnd {
+            platform::window::restore(hwnd);
+        }
+    }
+
+    /// Tells the user about programs keeping the laptop busy on battery: once per program in
+    /// [`NOTIFY_AGAIN_AFTER`], never about one they turned off.
+    fn notify_busy(&mut self, snapshot: &Snapshot, cx: &mut Context<Self>) {
+        let Some(tray) = &self.tray else { return };
+        if !self.settings.busy_notifications {
+            return;
+        }
+        let now = now();
+        for heavy in &snapshot.heavy {
+            // A notification "in the future" means the clock was set back; it does not hold
+            // the next one back.
+            let recent = |at: &Timestamp| {
+                let ago = now.unix_ms() - at.unix_ms();
+                (0..NOTIFY_AGAIN_AFTER.as_millis() as i64).contains(&ago)
+            };
+            if self.ignored.contains(&heavy.program)
+                || self.notified.get(&heavy.program).is_some_and(recent)
+            {
+                continue;
+            }
+            let name = apps::name(&heavy.program);
+            tray.notify(
+                &text::busy_title(name),
+                &format!(
+                    "{} {}",
+                    text::busy(name, heavy.readings, heavy.cores),
+                    text::BUSY_HINT
+                ),
+            );
+            self.notified.insert(heavy.program.clone(), now);
+            self.log.write(Level::Info, "notified: busy program");
+            if let Some(db) = self.db.clone() {
+                let program = heavy.program.clone();
+                // Best effort: losing it means at most one repeated notification after a
+                // restart.
+                cx.background_executor()
+                    .spawn(async move { db.set_notified(&program, now) })
+                    .detach();
+            }
+        }
+    }
+
+    fn set_ignored(&mut self, program: Program, ignored: bool, cx: &mut Context<Self>) {
+        let changed = if ignored {
+            self.ignored.insert(program.clone())
+        } else {
+            self.ignored.remove(&program)
+        };
+        if !changed {
+            return;
+        }
+        if let Some(db) = self.db.clone() {
+            let saved = cx
+                .background_executor()
+                .spawn(async move { db.set_ignored(&program, ignored) });
+            cx.spawn(async move |this, cx| {
+                if let Err(e) = saved.await {
+                    let _ = this.update(cx, |this, _| {
+                        this.log.write(
+                            Level::Warn,
+                            &format!("history: ignore list ({})", e.class()),
+                        );
+                    });
+                }
+            })
+            .detach();
+        }
+        cx.notify();
     }
 
     fn stop(&mut self) {
@@ -181,9 +398,81 @@ impl Shell {
         }
         let model = model::model(Some(snapshot));
         let notices = model::notices(Some(snapshot));
-        if model != self.model || notices != self.notices {
+        let busy = apps::busy(&snapshot.heavy);
+        self.notify_busy(snapshot, cx);
+        let tooltip = match &model {
+            Model::Ready { overview, .. } => text::tooltip(overview.percent, overview.state),
+            Model::Empty(_) => text::APP.to_owned(),
+        };
+        if tooltip != self.tooltip {
+            if let Some(tray) = &self.tray {
+                tray.set_tooltip(&tooltip);
+            }
+            self.tooltip = tooltip;
+        }
+        if model != self.model || notices != self.notices || busy != self.busy {
             self.model = model;
             self.notices = notices;
+            self.busy = busy;
+            cx.notify();
+        }
+        if self.place == Place::History
+            && self
+                .asked_at
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(60))
+        {
+            self.ask_apps(cx);
+        }
+    }
+
+    /// Asks the database for the programs list of the chosen period, off the window's thread.
+    fn ask_apps(&mut self, cx: &mut Context<Self>) {
+        let Some(db) = self.db.clone() else {
+            return;
+        };
+        self.asked += 1;
+        self.asked_at = Some(Instant::now());
+        let asked = self.asked;
+        let period = self.period;
+        let answer = cx.background_executor().spawn(async move {
+            let to = collector::Clock::now(&collector::SystemClock);
+            let from = domain::Timestamp::from_unix_ms(
+                to.unix_ms()
+                    .saturating_sub(period.length().as_millis() as i64),
+            );
+            Ok::<_, store::DbError>(Recorded {
+                totals: db.app_totals(from, to, apps::LISTED)?,
+                span_ms: db.usage_span(from, to)?,
+                used_mwh: db.discharged(from, to)?,
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let recorded = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.asked != asked {
+                    return;
+                }
+                let apps = match recorded {
+                    Ok(recorded) => apps::apps(&recorded),
+                    Err(e) => {
+                        this.log
+                            .write(Level::Warn, &format!("history: programs ({})", e.class()));
+                        Apps::Failed(e.to_string())
+                    }
+                };
+                if apps != this.apps {
+                    this.apps = apps;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn choose_period(&mut self, period: Period, cx: &mut Context<Self>) {
+        if self.period != period {
+            self.period = period;
+            self.ask_apps(cx);
             cx.notify();
         }
     }
@@ -203,6 +492,9 @@ impl Shell {
     fn go(&mut self, place: Place, cx: &mut Context<Self>) {
         if self.place != place {
             self.place = place;
+            if place == Place::History {
+                self.ask_apps(cx);
+            }
             cx.notify();
         }
     }
@@ -243,14 +535,24 @@ impl Shell {
                     cx.listener(move |this, _, _, cx| this.go(place, cx)),
                 )
             }))
+            .child(div().flex_1())
+            .child(nav_item(
+                text::SETTINGS,
+                text::SETTINGS,
+                Place::Settings.shortcut(),
+                self.place == Place::Settings,
+                t,
+                cx.listener(|this, _, _, cx| this.go(Place::Settings, cx)),
+            ))
     }
 
-    fn page(&self) -> AnyElement {
+    fn page(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = &self.theme;
         let body = match (self.place, &self.model) {
-            (Place::History, _) => placeholder(t, text::HISTORY, text::HISTORY_EMPTY),
+            (Place::History, _) => self.history_page(cx),
             (Place::Profiles, _) => placeholder(t, text::PROFILES, text::PROFILES_EMPTY),
             (Place::Diagnostics, _) => placeholder(t, text::DIAGNOSTICS, text::DIAGNOSTICS_EMPTY),
+            (Place::Settings, _) => self.settings_page(cx),
             (place, Model::Empty(empty)) => self.empty(place, empty),
             (Place::Overview, Model::Ready { overview, .. }) => overview_page(t, overview),
             (Place::Health, Model::Ready { health, .. }) => health_page(t, health),
@@ -286,6 +588,188 @@ impl Shell {
         .into_any_element()
     }
 
+    fn history_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = &self.theme;
+        let periods = div()
+            .flex()
+            .gap(px(4.))
+            .children(Period::ALL.into_iter().map(|p| {
+                choice(
+                    p.label(),
+                    p.label(),
+                    self.period == p,
+                    t,
+                    cx.listener(move |this, _, _, cx| this.choose_period(p, cx)),
+                )
+            }));
+        let list: AnyElement = match &self.apps {
+            Apps::Loading => secondary(t, text::READING).into_any_element(),
+            Apps::NoHistory => secondary(t, text::APPS_NO_HISTORY).into_any_element(),
+            Apps::Failed(why) => {
+                problem(t, format!("{}: {why}.", text::APPS_FAILED)).into_any_element()
+            }
+            Apps::Ready { summary: None, .. } => div().child(text::APPS_EMPTY).into_any_element(),
+            Apps::Ready {
+                summary: Some(summary),
+                rows,
+            } => div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(div().child(summary.clone()))
+                .child(div().flex().flex_col().children(rows.iter().map(|r| {
+                    div()
+                        .py(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(16.))
+                        .child(
+                            div()
+                                .w(px(200.))
+                                .flex_none()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(r.name.clone()),
+                        )
+                        .child(share_bar(t, r.permille))
+                        .child(
+                            div()
+                                .w(px(56.))
+                                .flex_none()
+                                .text_right()
+                                .child(format!("{}%", (r.permille + 5) / 10)),
+                        )
+                        .child(secondary(t, r.detail.clone()))
+                })))
+                .child(secondary(t, text::APPS_NOTE))
+                .into_any_element(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(title(text::HISTORY))
+            .when(!self.busy.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(text::BUSY_NOW),
+                        )
+                        .children(self.busy.iter().enumerate().map(|(i, b)| {
+                            let ignored = self.ignored.contains(&b.program);
+                            let program = b.program.clone();
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(12.))
+                                .child(div().flex_1().child(b.line.clone()))
+                                .child(choice(
+                                    SharedString::from(format!("ignore-{i}")),
+                                    if ignored {
+                                        text::NOTIFY_AGAIN
+                                    } else {
+                                        text::DONT_NOTIFY
+                                    },
+                                    false,
+                                    t,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.set_ignored(program.clone(), !ignored, cx)
+                                    }),
+                                ))
+                        })),
+                )
+            })
+            .child(
+                div()
+                    .pt(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(text::APPS),
+                    )
+                    .child(periods),
+            )
+            .child(list)
+            .child(div().pt(px(8.)).flex().child(primary_button(
+                "windows-usage",
+                text::APPS_WINDOWS,
+                t,
+                |_, _, cx| cx.open_url(WINDOWS_BATTERY_USAGE),
+            )))
+            .child(div().pt(px(16.)).child(secondary(t, text::HISTORY_EMPTY)))
+            .into_any_element()
+    }
+
+    fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        change(&mut self.settings);
+        self.settings_changes += 1;
+        let generation = self.settings_changes;
+        let settings = self.settings.clone();
+        let writer = self.settings_writer.clone();
+        let saved = cx
+            .background_executor()
+            .spawn(async move { writer.save(generation, &settings) });
+        cx.spawn(async move |this, cx| {
+            let result = saved.await;
+            let _ = this.update(cx, |this, cx| {
+                let problem = match result {
+                    Ok(_) => None,
+                    Err(e) => {
+                        this.log.write(Level::Warn, "settings: cannot save");
+                        Some(format!("{}.", crate::format::sentence(&e.to_string())))
+                    }
+                };
+                if problem != this.settings_problem {
+                    this.settings_problem = problem;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn settings_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = &self.theme;
+        let s = &self.settings;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(title(text::SETTINGS))
+            .when_some(self.settings_problem.clone(), |d, p| d.child(problem(t, p)))
+            .child(switch(
+                "keep-in-tray",
+                text::KEEP_IN_TRAY,
+                text::KEEP_IN_TRAY_NOTE,
+                s.keep_in_tray,
+                t,
+                cx.listener(|this, _, _, cx| {
+                    this.change_settings(|s| s.keep_in_tray = !s.keep_in_tray, cx)
+                }),
+            ))
+            .child(switch(
+                "busy-notifications",
+                text::BUSY_NOTIFICATIONS,
+                text::BUSY_NOTIFICATIONS_NOTE,
+                s.busy_notifications,
+                t,
+                cx.listener(|this, _, _, cx| {
+                    this.change_settings(|s| s.busy_notifications = !s.busy_notifications, cx)
+                }),
+            ))
+            .into_any_element()
+    }
+
     fn notice_bars(&self) -> impl Iterator<Item = gpui::Div> + '_ {
         let t = self.theme;
         self.notices.iter().map(move |n| {
@@ -303,6 +787,18 @@ impl Shell {
         })
     }
 }
+
+fn now() -> Timestamp {
+    collector::Clock::now(&collector::SystemClock)
+}
+
+const MENU_OPEN: u32 = 1;
+const MENU_EXIT: u32 = 2;
+/// A program is the subject of a notification at most this often (docs/adr/0004-app-usage.md).
+const NOTIFY_AGAIN_AFTER: Duration = Duration::from_secs(3 * 3600);
+
+/// The Settings page where Windows shows its own per-app battery use.
+const WINDOWS_BATTERY_USAGE: &str = "ms-settings:batterysaver-usagedetails";
 
 /// The logo for the navigation, decoded from the PNG built into the binary. `None` only if
 /// that PNG were broken, which the tests rule out.
@@ -443,6 +939,7 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &ShowDiagnostics, _, cx| this.go(Place::Diagnostics, cx)),
             )
+            .on_action(cx.listener(|this, _: &ShowSettings, _, cx| this.go(Place::Settings, cx)))
             .on_action(|_: &FocusNext, window, _| window.focus_next())
             .on_action(|_: &FocusPrevious, window, _| window.focus_prev())
             .size_full()
@@ -471,7 +968,7 @@ impl Render for Shell {
                             .bg(t.bg)
                             .border_1()
                             .border_color(t.divider.opacity(if t.is_dark { 0.4 } else { 1. }))
-                            .child(self.page()),
+                            .child(self.page(cx)),
                     ),
             )
     }
