@@ -224,7 +224,12 @@ struct Launched {
 
 impl Launched {
     fn start(exe: &std::path::Path) -> Result<Self, Failure> {
+        // The app's own data folder stays untouched: measured runs keep their history in a
+        // folder of their own, removed by the next run.
+        let data = std::env::temp_dir().join("litebrisk-battery-budget");
+        let _ = std::fs::remove_dir_all(&data);
         let child = Command::new(exe)
+            .env("LITEBRISK_BATTERY_DATA", &data)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

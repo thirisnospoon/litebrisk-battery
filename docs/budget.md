@@ -4,18 +4,29 @@ An app that helps a battery last must not drain it. These limits apply to the re
 and are checked by `cargo xtask budget` in CI. A change that goes over one is a bug unless
 the pull request makes the case for raising it.
 
-| Measure | Limit | Measured 2026-12-09 |
+| Measure | Limit | Measured 2026-12-10 |
 |---|---|---|
-| `litebrisk-battery.exe` size | 20 MB | 4.7 MB |
-| Process start to visible window, median | 500 ms | 250–383 ms |
-| Idle private working set, 5 s after start | 80 MB | 18–30 MB |
-| Idle CPU time over 10 s | 20 ms | 0 ms |
+| `litebrisk-battery.exe` size | 20 MB | 7.4 MB |
+| Process start to visible window, median | 500 ms | 318–341 ms |
+| Idle private working set, 5 s after start | 80 MB | 20.6 MB |
+| CPU time over 10 s, window visible | 20 ms | 0–31 ms, one run 140 ms: over, see below |
 | Idle CPU time over 10 s, window hidden | 20 ms | 0 ms |
 | Private working set with a year of history open | 100 MB | not measured yet |
 
 Measured on the reference laptop: Lenovo 83HU, Ryzen 7 7735HS, Radeon 680M, 28 GB RAM
-usable, Windows 11, NVMe SSD, on AC. The app at this point is an empty window; the numbers
-are the floor that GPUI sets, not the finished app.
+usable, Windows 11, NVMe SSD, on AC. The app reads the battery and shows Overview and
+Health; there is no history view yet.
+
+### Open: CPU while the window is visible
+
+With the window visible the collector reads the battery every 2 s and the window redraws
+when a shown value changes, which on a charging or discharging battery is nearly every
+read. A redraw costs about 3 ms of CPU (47 ms over 30 s, one redraw per read). Most 10 s
+measurements stay within 20 ms, but some do not, up to 140 ms, and the cause of those is
+not found yet. The limit stands; this is a bug to fix, not a new budget.
+
+The logo in the navigation is decoded once at start. Given to GPUI as an encoded PNG it was
+decoded on every frame, which cost about 50 ms per redraw and 281 ms per 10 s.
 
 ## Wakeups
 

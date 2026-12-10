@@ -12,6 +12,7 @@ repository = "https://github.com/thirisnospoon/litebrisk-battery"
 publish = false
 
 [workspace.dependencies]
+collector = { path = "crates/collector" }
 domain = { path = "crates/domain" }
 platform = { path = "crates/platform" }
 store = { path = "crates/store" }

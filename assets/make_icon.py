@@ -1,5 +1,6 @@
-"""Makes the app icon from the logo artwork: assets/litebrisk-battery.png and
-assets/litebrisk-battery.ico. Needs Pillow: `python assets/make_icon.py`.
+"""Makes the app icon from the logo artwork: assets/litebrisk-battery.png,
+assets/litebrisk-battery-64.png and assets/litebrisk-battery.ico. Needs Pillow:
+`python assets/make_icon.py`.
 
 The artwork's rounded square sits on a grey background and has a rough edge; it is cut out
 and given a clean, transparent one."""
@@ -36,6 +37,8 @@ def draw():
 def main():
     icon = draw()
     icon.resize((256, 256), Image.LANCZOS).save(HERE / "litebrisk-battery.png", optimize=True)
+    # The logo in the window's navigation, drawn at 24 px, sharp up to 250% scaling.
+    icon.resize((64, 64), Image.LANCZOS).save(HERE / "litebrisk-battery-64.png", optimize=True)
     sizes = [(16, 16), (20, 20), (24, 24), (32, 32), (40, 40), (48, 48), (64, 64), (128, 128), (256, 256)]
     icon.save(HERE / "litebrisk-battery.ico", sizes=sizes)
 
