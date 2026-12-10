@@ -20,3 +20,4 @@ pub mod notify;
 pub mod power;
 pub mod process;
 pub mod tray;
+pub mod window;

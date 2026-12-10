@@ -729,9 +729,22 @@ mod tests {
             })
         };
         let started = std::time::Instant::now();
-        let status = waiter.wait(wait, &cancel).unwrap();
+        // While charging the driver ends a wait on any change of its own status, which can
+        // come before the cancel; such a wait is started again from the new status.
+        let mut wait = wait;
+        loop {
+            match waiter.wait(wait, &cancel).unwrap() {
+                None => break,
+                Some(_) => {
+                    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+                    wait = Wait {
+                        timeout_ms: Wait::FOREVER,
+                        ..unchanged(&battery)
+                    };
+                }
+            }
+        }
         canceller.join().unwrap();
-        assert_eq!(status, None);
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
 
         // Still cancelled: the next wait returns at once.
